@@ -24,7 +24,9 @@ commands contains c if {
 	some c in rule.postUpgradeTasks.commands
 }
 
-# The allowed pattern of a command: anchored, no other regex metacharacter.
+# The allowed pattern of a command: the command between anchors. That a
+# command holds no regex metacharacter is checked by
+# scripts/renovate-post-upgrade_test.sh, not here.
 pattern_of(c) := sprintf("^%s$", [c])
 
 deny contains msg if {

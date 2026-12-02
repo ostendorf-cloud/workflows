@@ -491,8 +491,8 @@ moves `v0`, and every consumer picks it up without a change.
 
 `govue-lockfile.json` is an opt in preset. It regenerates the `pnpm-lock.yaml` of `web/`,
 `web-landing/` or `landing/` when Renovate updates the govue npm dependency through a regex
-custom manager. Renovate regenerates no lock
-file for a custom manager, so without it each govue pull request needs a manual pnpm run.
+custom manager. Renovate regenerates no lock file for a custom manager, so without it each govue
+pull request needs a manual pnpm run.
 
 A repository that needs it adds the preset next to the shared one, and sets the pnpm version it
 pins in the rule of its govue group:
@@ -544,11 +544,15 @@ pins in the rule of its govue group:
   govue dependency of the custom manager is covered. Other managers regenerate their own lock files.
 - To turn the preset's task off in one repository, remove the preset from `extends`. The manual
   step is then back.
-- To turn it off for every repository, remove the three commands from the preset and
-  `RENOVATE_ALLOWED_COMMANDS` from `reusable-renovate.yaml` together, because `task lint:policy`
-  fails when they differ. A govue pull request then needs the manual pnpm run again.
+- No switch turns it off for every repository while the preset exists. The policy
+  `policy/govue_lockfile.rego` rejects a preset with no command, and the shell test expects three
+  allowed patterns. To retire the feature, delete `govue-lockfile.json`, the policy, the
+  `lint:policy` task and its CI job, the `RENOVATE_ALLOWED_COMMANDS` entries and
+  `scripts/renovate-post-upgrade_test.sh` in one pull request. A govue pull request then needs the
+  manual pnpm run again.
 - `scripts/renovate-post-upgrade_test.sh` checks the scope, the three commands, and the three
-  anchored patterns. See [the concept](docs/concepts/renovate-post-upgrade.md) for the design.
+  anchored patterns, and that no pattern holds a regex metacharacter. See
+  [the concept](docs/concepts/renovate-post-upgrade.md) for the design.
 
 ## Renovate automerge
 
