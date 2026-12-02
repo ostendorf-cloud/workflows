@@ -7,6 +7,9 @@ yamllint = "1"
 markdownlint-cli2 = "0.24.2"
 gitleaks = "8"
 shellcheck = "0"
+# conftest runs the Rego policy under policy/ that keeps govue-lockfile.json
+# and the allowed Renovate commands equal.
+conftest = "0"
 # jq parses the pull request commit JSON scripts/check-dco.sh reads, and
 # builds the check run payload .github/workflows/reusable-dco.yaml posts.
 jq = "1"
