@@ -548,8 +548,11 @@ pins in the rule of its govue group:
   `policy/govue_lockfile.rego` rejects a preset with no command, and the shell test expects three
   allowed patterns. To retire the feature, delete `govue-lockfile.json`, the policy, the
   `lint:policy` task and its CI job, the `RENOVATE_ALLOWED_COMMANDS` entries and
-  `scripts/renovate-post-upgrade_test.sh` in one pull request. A govue pull request then needs the
-  manual pnpm run again.
+  `scripts/renovate-post-upgrade_test.sh` in one pull request. In the same pull request, drop the
+  `RENOVATE_ALLOWED_COMMANDS` check in `scripts/reusable-renovate-automerge_test.sh`, remove the
+  deleted test from `test:shell` in `Taskfile.yaml`, remove the `conftest` pin from `mise.toml`,
+  and update `AGENTS.md`, the header comment of `reusable-renovate.yaml` and the concept doc. A
+  govue pull request then needs the manual pnpm run again.
 - `scripts/renovate-post-upgrade_test.sh` checks the scope, the three commands, and the three
   anchored patterns, and that no pattern holds a regex metacharacter. See
   [the concept](docs/concepts/renovate-post-upgrade.md) for the design.
