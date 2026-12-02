@@ -169,11 +169,12 @@ name: reusable-renovate
 #   "pull_request_target" avoids the second run and is the recommended form.
 #
 # Post upgrade task:
-#   "allowedCommands" holds one anchored pattern for one command,
-#   "pnpm --dir web install --lockfile-only --ignore-scripts
-#   --ignore-pnpmfile". The gate allows exactly this one command. The
-#   preset "govue-lockfile.json" only chooses when it runs: for the govue
-#   custom manager update. "postUpgradeTasks" is repository config, so any
+#   "allowedCommands" holds three anchored patterns, one per command,
+#   "pnpm --dir <dir> install --lockfile-only --ignore-scripts
+#   --ignore-pnpmfile" for "web", "web-landing" and "landing". The gate
+#   allows exactly these three commands. The preset "govue-lockfile.json"
+#   only chooses when each runs: for the govue custom manager update of a
+#   file below that directory. "postUpgradeTasks" is repository config, so any
 #   calling repository can attach the same command to any dependency, and
 #   set "workingDirTemplate" inside its checkout. The impact is low, since
 #   the command never changes. It runs in this job with the token minted
