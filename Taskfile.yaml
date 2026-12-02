@@ -44,6 +44,11 @@ tasks:
     cmds:
       - addlicense -check -c "Simon Ostendorf" -y 2026 -l apache -s=only scripts/*.sh .github/actions/*/*.sh
 
+  lint:policy:
+    desc: Rego policy over the preset commands and the allowed Renovate commands
+    cmds:
+      - conftest test --combine --policy policy govue-lockfile.json .github/workflows/reusable-renovate.yaml
+
   test:shell:
     desc: Shell script tests for this repository's CI scripts and the scripts of its actions
     cmds:
@@ -66,5 +71,6 @@ tasks:
       - task: lint:shell
       - task: lint:license
       - task: lint:agents-md
+      - task: lint:policy
       - task: lint:secrets
       - task: test:shell

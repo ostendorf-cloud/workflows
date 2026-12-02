@@ -1,14 +1,39 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Opt in preset: regenerates web/pnpm-lock.yaml for the govue npm dependency that a regex custom manager finds, since Renovate regenerates no lock file for a custom manager. The command must equal the one pattern in RENOVATE_ALLOWED_COMMANDS of reusable-renovate.yaml.",
+  "description": "Opt in preset: regenerates the pnpm lock file of the frontend directory that pins the govue npm dependency a regex custom manager finds (web/, web-landing/ or landing/), since Renovate regenerates no lock file for a custom manager. Each command must equal one pattern in RENOVATE_ALLOWED_COMMANDS of reusable-renovate.yaml. A rule fires only for a dependency found in a file below its directory, so an absent directory never runs a command.",
   "packageRules": [
     {
-      "description": "Regenerate the pnpm lock file of web/ for the govue custom manager dependency, without project scripts and without the project pnpmfile. Commits only web/pnpm-lock.yaml.",
+      "description": "Regenerate the pnpm lock file of web/ for the govue custom manager dependency found below web/, without project scripts and without the project pnpmfile. Commits only web/pnpm-lock.yaml.",
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["ostendorf-cloud/govue"],
+      "matchFileNames": ["web/**"],
       "postUpgradeTasks": {
         "commands": ["pnpm --dir web install --lockfile-only --ignore-scripts --ignore-pnpmfile"],
         "fileFilters": ["web/pnpm-lock.yaml"],
+        "executionMode": "update",
+        "installTools": { "pnpm": {} }
+      }
+    },
+    {
+      "description": "Regenerate the pnpm lock file of web-landing/ for the govue custom manager dependency found below web-landing/, without project scripts and without the project pnpmfile. Commits only web-landing/pnpm-lock.yaml.",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["ostendorf-cloud/govue"],
+      "matchFileNames": ["web-landing/**"],
+      "postUpgradeTasks": {
+        "commands": ["pnpm --dir web-landing install --lockfile-only --ignore-scripts --ignore-pnpmfile"],
+        "fileFilters": ["web-landing/pnpm-lock.yaml"],
+        "executionMode": "update",
+        "installTools": { "pnpm": {} }
+      }
+    },
+    {
+      "description": "Regenerate the pnpm lock file of landing/ for the govue custom manager dependency found below landing/, without project scripts and without the project pnpmfile. Commits only landing/pnpm-lock.yaml.",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["ostendorf-cloud/govue"],
+      "matchFileNames": ["landing/**"],
+      "postUpgradeTasks": {
+        "commands": ["pnpm --dir landing install --lockfile-only --ignore-scripts --ignore-pnpmfile"],
+        "fileFilters": ["landing/pnpm-lock.yaml"],
         "executionMode": "update",
         "installTools": { "pnpm": {} }
       }

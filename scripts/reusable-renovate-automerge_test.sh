@@ -199,7 +199,12 @@ want_renovate="        if: steps.guard.outputs.run == 'true'
         env:
           RENOVATE_AUTODISCOVER: 'true'
           RENOVATE_PACKAGE_RULES: \${{ steps.automerge.outputs.package-rules }}
-          RENOVATE_ALLOWED_COMMANDS: '[\"^pnpm --dir web install --lockfile-only --ignore-scripts --ignore-pnpmfile\$\"]'"
+          RENOVATE_ALLOWED_COMMANDS: |-
+            [
+              \"^pnpm --dir web install --lockfile-only --ignore-scripts --ignore-pnpmfile\$\",
+              \"^pnpm --dir web-landing install --lockfile-only --ignore-scripts --ignore-pnpmfile\$\",
+              \"^pnpm --dir landing install --lockfile-only --ignore-scripts --ignore-pnpmfile\$\"
+            ]"
 if [ "$(cat "${work}/renovate-step")" != "${want_renovate}" ]; then
   fail "the Renovate step has exactly the expected keys" "got:"$'\n'"$(cat "${work}/renovate-step")"
 else

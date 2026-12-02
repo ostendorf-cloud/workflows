@@ -169,11 +169,12 @@ name: reusable-renovate
 #   "pull_request_target" avoids the second run and is the recommended form.
 #
 # Post upgrade task:
-#   "allowedCommands" holds one anchored pattern for one command,
-#   "pnpm --dir web install --lockfile-only --ignore-scripts
-#   --ignore-pnpmfile". The gate allows exactly this one command. The
-#   preset "govue-lockfile.json" only chooses when it runs: for the govue
-#   custom manager update. "postUpgradeTasks" is repository config, so any
+#   "allowedCommands" holds three anchored patterns, one per command,
+#   "pnpm --dir <dir> install --lockfile-only --ignore-scripts
+#   --ignore-pnpmfile" for "web", "web-landing" and "landing". The gate
+#   allows exactly these three commands. The preset "govue-lockfile.json"
+#   only chooses when each runs: for the govue custom manager update of a
+#   file below that directory. "postUpgradeTasks" is repository config, so any
 #   calling repository can attach the same command to any dependency, and
 #   set "workingDirTemplate" inside its checkout. The impact is low, since
 #   the command never changes. It runs in this job with the token minted
@@ -525,13 +526,19 @@ jobs:
         # above for why this does not need "RENOVATE_REPOSITORIES" instead.
         # "RENOVATE_PACKAGE_RULES" carries the automerge rules of the step
         # above, or nothing when both switches are off.
-        # "RENOVATE_ALLOWED_COMMANDS" allows exactly one post upgrade
-        # command, the one the opt in preset "govue-lockfile.json" sets.
+        # "RENOVATE_ALLOWED_COMMANDS" allows exactly three post upgrade
+        # commands, the ones the opt in preset "govue-lockfile.json" sets:
+        # the same pnpm command for "web", "web-landing" and "landing".
         # Renovate tests each pattern with a regex search, not a full
         # match, so "^" and "$" are what make it match the whole command.
-        # The pattern holds no other regex metacharacter. See "Post upgrade
-        # task" in the header comment.
+        # The patterns hold no other regex metacharacter and no free
+        # argument. See "Post upgrade task" in the header comment.
         env:
           RENOVATE_AUTODISCOVER: 'true'
           RENOVATE_PACKAGE_RULES: ${{ steps.automerge.outputs.package-rules }}
-          RENOVATE_ALLOWED_COMMANDS: '["^pnpm --dir web install --lockfile-only --ignore-scripts --ignore-pnpmfile$"]'
+          RENOVATE_ALLOWED_COMMANDS: |-
+            [
+              "^pnpm --dir web install --lockfile-only --ignore-scripts --ignore-pnpmfile$",
+              "^pnpm --dir web-landing install --lockfile-only --ignore-scripts --ignore-pnpmfile$",
+              "^pnpm --dir landing install --lockfile-only --ignore-scripts --ignore-pnpmfile$"
+            ]
