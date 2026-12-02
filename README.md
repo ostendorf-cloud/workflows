@@ -489,8 +489,9 @@ moves `v0`, and every consumer picks it up without a change.
 
 ### govue lock file preset
 
-`govue-lockfile.json` is an opt in preset. It regenerates `web/pnpm-lock.yaml` when Renovate
-updates the govue npm dependency through a regex custom manager. Renovate regenerates no lock
+`govue-lockfile.json` is an opt in preset. It regenerates the `pnpm-lock.yaml` of `web/`,
+`web-landing/` or `landing/` when Renovate updates the govue npm dependency through a regex
+custom manager. Renovate regenerates no lock
 file for a custom manager, so without it each govue pull request needs a manual pnpm run.
 
 A repository that needs it adds the preset next to the shared one, and sets the pnpm version it
@@ -543,11 +544,11 @@ pins in the rule of its govue group:
   govue dependency of the custom manager is covered. Other managers regenerate their own lock files.
 - To turn the preset's task off in one repository, remove the preset from `extends`. The manual
   step is then back.
-- To turn it off for every repository, remove `RENOVATE_ALLOWED_COMMANDS` from
-  `reusable-renovate.yaml`. A repository that still extends the preset then gets an artifact error
-  on each govue pull request instead of a lock file.
-- `scripts/renovate-post-upgrade_test.sh` checks the scope, the command, and the one anchored
-  pattern. See [the concept](docs/concepts/renovate-post-upgrade.md) for the design.
+- To turn it off for every repository, remove the three commands from the preset and
+  `RENOVATE_ALLOWED_COMMANDS` from `reusable-renovate.yaml` together, because `task lint:policy`
+  fails when they differ. A govue pull request then needs the manual pnpm run again.
+- `scripts/renovate-post-upgrade_test.sh` checks the scope, the three commands, and the three
+  anchored patterns. See [the concept](docs/concepts/renovate-post-upgrade.md) for the design.
 
 ## Renovate automerge
 
