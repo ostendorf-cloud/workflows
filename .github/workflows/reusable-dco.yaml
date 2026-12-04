@@ -168,7 +168,7 @@ jobs:
       # "working_directory" points mise at this repository's own
       # mise.toml, which pins "jq", instead of the workspace root, which
       # now holds nothing but the "workflow-source" checkout above.
-      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4  # v5.4.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
           working_directory: workflow-source
 
