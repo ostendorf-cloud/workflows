@@ -6,7 +6,7 @@ actionlint = "1"
 yamllint = "1"
 markdownlint-cli2 = "0.24.2"
 gitleaks = "8"
-shellcheck = "0"
+shellcheck = "0.12"
 # conftest runs the Rego policy under policy/ that keeps govue-lockfile.json
 # and the allowed Renovate commands equal.
 conftest = "0"
