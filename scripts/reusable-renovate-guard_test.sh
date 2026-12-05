@@ -325,7 +325,7 @@ else
 fi
 
 # The header documents the event, as AGENTS.md requires for a contract.
-if ! sed -n '1,/^on:$/p' "${workflow}" | grep -q '^# Run after the checks:$'; then
+if ! grep -q '^# Run after the checks:$' < <(sed -n '1,/^on:$/p' "${workflow}"); then
   fail "the header documents the workflow_run trigger" "no '# Run after the checks:' line above 'on:'"
 else
   echo "PASS the header documents the workflow_run trigger"
