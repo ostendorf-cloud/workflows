@@ -395,8 +395,8 @@ jobs:
           output="$(renovate-config-validator "${args[@]}" 2>&1)" || code=$?
           printf '%s\n' "${output}"
 
-          if printf '%s\n' "${output}" |
-            grep -qF "No files to perform configuration validation against"; then
+          if grep -qF "No files to perform configuration validation against" \
+            <<<"${output}"; then
             echo "no Renovate configuration file was found at any of its" \
               "default locations" >&2
             exit 1
@@ -512,7 +512,7 @@ jobs:
             if [ "${code}" -ne 0 ]; then
               echo "preset file does not resolve: ${file} (exit code ${code})" >&2
               failed=1
-            elif printf '%s\n' "${output}" | grep -qi onboarding; then
+            elif grep -qi onboarding <<<"${output}"; then
               # Renovate did not read the copy and fell into its dry-run
               # onboarding flow, which exits 0 without resolving anything.
               # See "Shared presets" above.

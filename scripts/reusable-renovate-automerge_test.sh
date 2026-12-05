@@ -254,7 +254,7 @@ fi
 
 # The header documents both variables, as AGENTS.md requires.
 for var in RENOVATE_AUTO_MERGE_PATCH RENOVATE_AUTO_MERGE_MINOR; do
-  if ! sed -n '1,/^on:$/p' "${workflow}" | grep -q "^#   ${var}: "; then
+  if ! grep -q "^#   ${var}: " < <(sed -n '1,/^on:$/p' "${workflow}"); then
     fail "the header documents ${var}" "no '#   ${var}: ' line above 'on:'"
   else
     echo "PASS the header documents ${var}"

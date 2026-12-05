@@ -226,7 +226,11 @@ app_other='{"id":10,"user":{"login":"ostendorf-cloud-dependencies[bot]","type":"
 lookalike='{"id":11,"user":{"login":"ostendorf-cloud-dependencies","type":"User"},"body":"<!-- pnpm-release-age -->\\ncopied"}'
 
 # filter_lacks VALUE: no jq program of the run contains VALUE, so the author is data.
-filter_lacks() { ! grep -F 'select(' "$STUB_DIR/jq_args" | grep -qF -- "$1"; }
+filter_lacks() {
+  local filters
+  filters="$(grep -F 'select(' "$STUB_DIR/jq_args" || true)"
+  ! grep -qF -- "$1" <<<"${filters}"
+}
 # arg_given VALUE: VALUE reached jq as an argument of its own, as with --arg.
 arg_given() { grep -qxF -- "$1" "$STUB_DIR/jq_args"; }
 
