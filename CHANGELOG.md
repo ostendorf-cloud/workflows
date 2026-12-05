@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.11.0](https://github.com/ostendorf-cloud/workflows/compare/v0.10.0...v0.11.0) (2026-12-05)
+
+### Features
+
+- **renovate:** regenerate lock files of all govue frontends ([#116](https://github.com/ostendorf-cloud/workflows/pull/116))
+
+### Bug Fixes
+
+- **renovate-config:** satisfy SC2337 and pin shellcheck to 0.12 ([#120](https://github.com/ostendorf-cloud/workflows/pull/120))
+- **ci:** use the client id for the dependencies and security apps ([#110](https://github.com/ostendorf-cloud/workflows/pull/110))
+- **ci:** use the client id for the release app token ([#109](https://github.com/ostendorf-cloud/workflows/pull/109))
+
 ## [v0.10.0](https://github.com/ostendorf-cloud/workflows/compare/v0.9.0...v0.10.0) (2026-11-27)
 
 ### Features
