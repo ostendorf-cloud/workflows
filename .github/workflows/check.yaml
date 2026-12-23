@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The first job lists the checks that the changed files can affect. The job common includes
+# common-checks.yaml, which has one job per check, named common / <check>, and skips the checks
+# that are not in the list. A push to the default branch runs every check, and so does every run
+# in which the first job does not succeed.
+#
+# Variables and secrets: none. The jobs use only the token of the run.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# GitHub keeps one waiting run per group, so a shared group for the default branch would drop
+# commits. A push therefore has a group of its own.
+concurrency:
+  group: check-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The one job that runs no task: it reads .github/affected-checks*.json, see the script.
+  affected:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.affected.outputs.checks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: python
+      - id: affected
+        run: python scripts/affected_checks.py --base "$BASE" --head "$HEAD" --event "$EVENT"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT: ${{ github.event_name }}
+
+  # Runs even when affected fails. A skipped common would report only itself, and a required
+  # common / <check> would wait forever. So the conditions are on the called jobs.
+  common:
+    needs: affected
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/common-checks.yaml
+    with:
+      checks: ${{ needs.affected.result == 'success' && needs.affected.outputs.checks || '' }}
+      runs-on: ubuntu-latest
