@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The checks that the repositories of ostendorf-cloud share: one job per check, and each job runs
+# the task of that name from the repository that includes this workflow. The checks are named
+# <caller job> / <check>. A caller pins this file to the full commit of a release.
+#
+# Inputs, both optional:
+#   checks   JSON list of the checks to run. Empty, the default, runs every check.
+#   runs-on  Runner label of every job. The default is ubuntu-latest.
+#
+# The caller grants contents: read and pull-requests: read. Only commit-signatures uses the
+# second one. A called workflow cannot raise the rights of its caller.
+#
+# Variables and secrets: none. The jobs use only the token of the run.
+#
+# No concurrency: the group would use the context of the caller and could cancel its run.
+name: common-checks
+
+on:
+  workflow_call:
+    inputs:
+      checks:
+        description: JSON list of the checks to run. Empty runs every check.
+        type: string
+        default: ""
+      runs-on:
+        description: Runner label of every job.
+        type: string
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+
+jobs:
+  actions-lint:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'actions-lint')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:actions-lint
+
+  agents-md:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'agents-md')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:agents-md
+
+  # GitHub reports every commit of the pull request as verified. The job asks the API, so it needs no
+  # history. On a push to the default branch the script passes without a request.
+  commit-signatures:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'commit-signatures')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:commit-signatures
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  # Every commit of the pull request has a Signed-off-by line. It needs the history.
+  commit-signoff:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'commit-signoff')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:commit-signoff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+
+  # Every commit of the pull request has a Conventional Commit subject. Same checkout as above.
+  commit-subjects:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'commit-subjects')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:commit-subjects
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+
+  gitignore:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'gitignore')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:gitignore
+
+  license-headers:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'license-headers')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:license-headers
+
+  license-spdx:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'license-spdx')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:license-spdx
+
+  renovate-config:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'renovate-config')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:renovate-config
+
+  scripts-lint:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'scripts-lint')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:scripts-lint
+
+  scripts-test:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'scripts-test')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:scripts-test
+
+  spelling:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'spelling')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:spelling
+
+  wording:
+    if: ${{ !cancelled() && (inputs.checks == '' || contains(fromJSON(inputs.checks), 'wording')) }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - run: task check:wording

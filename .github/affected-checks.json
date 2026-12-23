@@ -3,6 +3,7 @@
     "Taskfile.yaml",
     "mise.toml",
     ".github/workflows/check.yaml",
+    ".github/workflows/common-checks.yaml",
     ".github/affected-checks*.json"
   ],
   "actions-lint": [

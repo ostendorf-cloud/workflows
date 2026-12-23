@@ -1,3 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 # Pull requests are squash merged: one commit on the default branch is one entry.
 changelog-source: squash
+# Before 1.0.0 a breaking change bumps the minor version.
+bump-minor-pre-major: true

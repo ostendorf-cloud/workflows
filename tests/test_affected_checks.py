@@ -60,13 +60,15 @@ class Affected(unittest.TestCase):
         self.assertEqual(affected_checks.affected(CHECKS, []), [])
 
 
-class CheckJobs(unittest.TestCase):
-    def test_every_job_has_a_key_in_the_map(self):
-        workflow = ROOT / ".github" / "workflows" / "check.yaml"
-        jobs = workflow.read_text(encoding="utf-8").partition("\njobs:\n")[2]
-        ids = set(re.findall(r"^  ([A-Za-z0-9_-]+):[ \t]*$", jobs, re.MULTILINE))
-        self.assertIn("affected", ids)
-        self.assertEqual(ids - {"affected"} - set(affected_checks.load_map(ROOT)), set())
+class CheckKeys(unittest.TestCase):
+    def test_the_map_has_a_key_for_every_check_of_the_task_and_no_other(self):
+        """A check that is missing from the map is skipped in every pull request."""
+        taskfile = (ROOT / "Taskfile.yaml").read_text(encoding="utf-8")
+        deps = taskfile.partition("\n  check:\n")[2].partition("    deps:\n")[2]
+        listed = re.match(r"(?:      - check:[a-z0-9-]+\n)+", deps)
+        self.assertIsNotNone(listed, "the task check has no deps")
+        tasks = set(re.findall(r"check:([a-z0-9-]+)", listed[0]))
+        self.assertEqual(tasks, set(affected_checks.load_map(ROOT)) - {"always"})
 
 
 class Main(unittest.TestCase):
