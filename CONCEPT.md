@@ -10,11 +10,13 @@ The repositories of ostendorf-cloud and the people and agents who change them.
 
 ## What it does
 
-`.github/workflows/common-checks.yaml` holds one job for each check that the repositories share. A repository includes the file with one job and pins it to a full commit. Each called job runs `task check:<name>` from the including repository. GitHub names the check `<caller job> / <check>`.
+`.github/workflows/common-checks.yaml` holds one job for each check that the repositories share. A repository includes the file with one job and pins it to a full commit. Each job of this file runs `task check:<name>` from the including repository. GitHub names the check `<caller job> / <check>`.
 
 `.github/workflows/common-release.yaml` holds the release job, which runs release-me. A repository includes the file, passes the private key of its GitHub App by name and reads the outputs `released` and `tag` in its own publish jobs.
 
 `.github/workflows/common-scorecard.yaml` holds the Scorecard job. A repository includes the file and grants the rights to upload to code scanning and to get an identity token. The job publishes the rating of the including repository.
+
+`.github/workflows/common-codeql.yaml` holds the CodeQL job, one for each language that the including repository names. It analyzes that repository and uploads the result to code scanning. CodeQL has no task.
 
 ## What it does not do
 
@@ -29,4 +31,4 @@ The repositories of ostendorf-cloud and the people and agents who change them.
 - The condition of a check is on the called job. The including job always runs, so every check reports, also a skipped one.
 - A job has the least rights it needs. `common-checks.yaml` reads no secret.
 - A version is a release, and a user pins its commit.
-- This repository uses its own workflows by local path. A change to the checks runs on its own pull request. A change to the release job or the Scorecard job first runs on the push to `main`.
+- This repository uses its own workflows by local path. A change to the checks runs on its own pull request. A change to the CodeQL job runs on its own pull request for the languages of this repository. A change to the release job or the Scorecard job first runs on the push to `main`.
