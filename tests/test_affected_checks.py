@@ -150,9 +150,66 @@ class Main(unittest.TestCase):
             changed = affected_checks.changed_files(root, "HEAD~1", "HEAD")
             self.assertEqual(sorted(changed or []), ["new/a.py", "old/a.py"])
 
+    def test_only_the_release_pull_request_of_this_repository_runs_every_check(self):
+        cases = (
+            # head branch, head repository, repository, every check
+            ("release-me/main", "o/r", "o/r", True),
+            ("release-me/main", "fork/r", "o/r", False),
+            ("release-me/main", "", "o/r", False),
+            ("release-me/main", "", "", False),
+            ("release-me/other", "o/r", "o/r", False),
+            ("feat/x", "o/r", "o/r", False),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_map(root, "affected-checks.json", {"a": ["a"], "b": ["b"]})
+            for head_ref, head_repository, repository, every in cases:
+                with (
+                    self.subTest(ref=head_ref, head=head_repository, repository=repository),
+                    # git cannot say here, so the changed files come from a fake.
+                    unittest.mock.patch.object(
+                        affected_checks, "changed_files", return_value=["a"]
+                    ),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    code = affected_checks.main(
+                        [
+                            "--base",
+                            "abc",
+                            "--repository",
+                            repository,
+                            f"--head-ref={head_ref}",
+                            f"--head-repository={head_repository}",
+                        ],
+                        root,
+                    )
+                    self.assertEqual(code, 0)
+                    self.assertEqual(json.loads(out.getvalue()), ["a", "b"] if every else ["a"])
+
     def test_wrong_usage_is_two(self):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(affected_checks.main(["--nope"]), 2)
+
+
+class AffectedJob(unittest.TestCase):
+    def test_it_passes_the_branch_of_the_pull_request(self):
+        # Without it the release pull request would skip checks again, seen only at a release.
+        workflow = ROOT / ".github" / "workflows" / "check.yaml"
+        job = workflow.read_text(encoding="utf-8").partition("\n  affected:\n")[2]
+        lines = [line.strip() for line in job.partition("\n\n")[0].splitlines()]
+        for argument, variable, value in (
+            ("--repository ", "REPOSITORY", "github.repository"),
+            ("--head-ref=", "HEAD_REF", "github.event.pull_request.head.ref"),
+            (
+                "--head-repository=",
+                "HEAD_REPOSITORY",
+                "github.event.pull_request.head.repo.full_name",
+            ),
+        ):
+            with self.subTest(variable=variable):
+                self.assertIn(f'{argument}"${variable}"', " ".join(lines))
+                self.assertIn(f"{variable}: ${{{{ {value} }}}}", lines)
 
 
 if __name__ == "__main__":
