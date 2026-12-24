@@ -14,10 +14,12 @@ The repositories of ostendorf-cloud and the people and agents who change them.
 
 `.github/workflows/common-release.yaml` holds the release job, which runs release-me. A repository includes the file, passes the private key of its GitHub App by name and reads the outputs `released` and `tag` in its own publish jobs.
 
+`.github/workflows/common-scorecard.yaml` holds the Scorecard job. A repository includes the file and grants the rights to upload to code scanning and to get an identity token. The job publishes the rating of the including repository.
+
 ## What it does not do
 
 - It holds no check logic. The logic lives in the task and the script of each repository, so `task check:<name>` does the same on a laptop as in CI.
-- It holds no job that signs or publishes artifacts. A signature names the workflow file, so moving such a job changes the identity that users verify. The release job creates the tag and the GitHub release.
+- It holds no job that signs or publishes artifacts. A signature names the workflow file, so moving such a job changes the identity that users verify. The release job creates the tag and the GitHub release. The Scorecard job publishes its results, which are no artifact, and gets an identity token for that.
 - It holds no job of one product. Those jobs differ between repositories.
 - It does not choose which checks a change affects. A repository's own jobs need the same list, so the job `affected` stays in each repository.
 
@@ -27,4 +29,4 @@ The repositories of ostendorf-cloud and the people and agents who change them.
 - The condition of a check is on the called job. The including job always runs, so every check reports, also a skipped one.
 - A job has the least rights it needs. `common-checks.yaml` reads no secret.
 - A version is a release, and a user pins its commit.
-- This repository uses its own workflows by local path. A change to the checks runs on its own pull request. A change to the release job first runs on the push to `main`.
+- This repository uses its own workflows by local path. A change to the checks runs on its own pull request. A change to the release job or the Scorecard job first runs on the push to `main`.
