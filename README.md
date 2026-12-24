@@ -7,7 +7,7 @@
   </picture>
 </h1>
 
-**The CI checks, the release job and the Scorecard job that the repositories of ostendorf-cloud share, in three workflows**
+**The CI checks, the release job, the Scorecard job and the CodeQL job that the repositories of ostendorf-cloud share, in four workflows**
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-00656e?style=flat-square&labelColor=24292f)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/ostendorf-cloud/workflows/check.yaml?label=CI&style=flat-square&labelColor=24292f)](https://github.com/ostendorf-cloud/workflows/actions/workflows/check.yaml)
@@ -28,6 +28,8 @@ The checks are `actions-lint`, `agents-md`, `commit-signatures`, `commit-signoff
 `common-release.yaml` is a reusable workflow with one job, which runs [release-me](https://github.com/ostendorf-cloud/release-me). The job opens and updates the release pull request. After the merge of that pull request, it tags the commit and creates the release.
 
 `common-scorecard.yaml` is a reusable workflow with one job, which runs [OpenSSF Scorecard](https://github.com/ossf/scorecard-action). The job rates the including repository, publishes the result and uploads it to code scanning.
+
+`common-codeql.yaml` is a reusable workflow with one job per language, which runs [CodeQL](https://codeql.github.com) on the including repository and uploads the result to code scanning.
 
 ## 🚀 Quick start
 
@@ -171,6 +173,62 @@ Add this rule to `packageRules` in your `renovate.json` in the pull request that
   "matchPackageNames": ["ostendorf-cloud/workflows"],
   "matchFileNames": [".github/workflows/scorecard.yaml"],
   "groupName": "shared scorecard workflow",
+  "automerge": false
+}
+```
+
+## 🔎 CodeQL workflow
+
+Write `.github/workflows/codeql.yaml` like this. Replace `<commit>` with the full commit of a release and `vX.Y.Z` with its version, and list the languages of your repository.
+
+```yaml
+name: codeql
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+# A push has a group of its own, so no commit of the default branch is dropped.
+concurrency:
+  group: codeql-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  codeql:
+    permissions:
+      contents: read
+      security-events: write
+    uses: ostendorf-cloud/workflows/.github/workflows/common-codeql.yaml@<commit> # vX.Y.Z
+    with:
+      languages: '["go", "actions"]'
+```
+
+| Input       | Value                              | Default         |
+| ----------- | ---------------------------------- | --------------- |
+| `languages` | JSON list of CodeQL language names | required        |
+| `runs-on`   | Runner label of every job          | `ubuntu-latest` |
+
+The including job grants `contents: read` and `security-events: write`. `common-codeql.yaml` reads no variable and no secret. GitHub names each check `<caller job> / analyze (<language>)`, for example `codeql / analyze (go)`.
+
+`go` is built with `autobuild`, after the tools of your `mise.toml` are installed. Every other language uses the build mode `none`.
+
+The triggers, the cron and `concurrency` stay in your `codeql.yaml`. An `env` of your workflow does not reach the included jobs.
+
+Add this rule to `packageRules` in your `renovate.json` in the pull request that adds the workflow, so that an update of it waits for a person:
+
+```json
+{
+  "description": "Updates of the shared CodeQL workflow stay open for a person.",
+  "matchPackageNames": ["ostendorf-cloud/workflows"],
+  "matchFileNames": [".github/workflows/codeql.yaml"],
+  "groupName": "shared codeql workflow",
   "automerge": false
 }
 ```
