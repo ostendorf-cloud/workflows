@@ -2,8 +2,9 @@
 #
 # The first job lists the checks that the changed files can affect. The job common includes
 # common-checks.yaml, which has one job per check, named common / <check>, and skips the checks
-# that are not in the list. A push to the default branch runs every check, and so does every run
-# in which the first job does not succeed.
+# that are not in the list. The release pull request, from the branch release-me/main of this
+# repository, runs every check. A push to the default branch runs every check, and so does every
+# run in which the first job does not succeed.
 #
 # Variables and secrets: none. The jobs use only the token of the run.
 name: check
@@ -38,11 +39,17 @@ jobs:
         with:
           install_args: python
       - id: affected
-        run: python scripts/affected_checks.py --base "$BASE" --head "$HEAD" --event "$EVENT"
+        run: >-
+          python scripts/affected_checks.py --base "$BASE" --head "$HEAD" --event "$EVENT"
+          --repository "$REPOSITORY" --head-ref="$HEAD_REF"
+          --head-repository="$HEAD_REPOSITORY"
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
 
   # Runs even when affected fails. A skipped common would report only itself, and a required
   # common / <check> would wait forever. So the conditions are on the called jobs.

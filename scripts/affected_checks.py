@@ -3,6 +3,7 @@
 
 Usage:
     python scripts/affected_checks.py --base <sha> --head <sha> --event <name>
+        [--repository <owner/name>] [--head-ref <branch>] [--head-repository <owner/name>]
 
 The map from a check to the paths that affect it is in the files .github/affected-checks*.json:
 an object whose keys are check names and whose values are lists of path globs. `**` matches
@@ -12,7 +13,9 @@ every check, such as the Taskfile.
 
 The result is a JSON list of check names, printed and, when GITHUB_OUTPUT is set, written as
 `checks=<list>`. Every check runs on any event but a pull request, and when the changed files
-cannot be read. Exits 1 when a map cannot be read, 2 for wrong usage.
+cannot be read. The release pull request runs every check too: its branch is that of release-me,
+release-me/main, and lies in the repository itself, not in a fork. Exits 1 when a map cannot be
+read, 2 for wrong usage.
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ALWAYS = "always"
+# The branch of the release pull request, which release-me opens.
+RELEASE_BRANCH = "release-me/main"
 
 
 class MapError(Exception):
@@ -108,11 +113,26 @@ def changed_files(root: Path, base: str, head: str) -> list[str] | None:
     return [path for path in result.stdout.split("\0") if path]
 
 
+def is_release_pull_request(
+    event: str, head_ref: str, head_repository: str, repository: str
+) -> bool:
+    """True for a pull request from the branch of release-me in this repository, not a fork."""
+    return (
+        event == "pull_request"
+        and head_ref == RELEASE_BRANCH
+        and head_repository != ""
+        and head_repository == repository
+    )
+
+
 def main(argv: Sequence[str], root: Path = ROOT) -> int:
     parser = argparse.ArgumentParser(prog="affected_checks.py", exit_on_error=False)
     parser.add_argument("--base", default="")
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--event", default="pull_request")
+    parser.add_argument("--repository", default="")
+    parser.add_argument("--head-ref", default="")
+    parser.add_argument("--head-repository", default="")
     try:
         args = parser.parse_args(argv)
     except argparse.ArgumentError, SystemExit:
@@ -123,7 +143,9 @@ def main(argv: Sequence[str], root: Path = ROOT) -> int:
         print(f"affected checks: {error}", file=sys.stderr)
         return 1
     changed = None
-    if args.event == "pull_request" and args.base:
+    if is_release_pull_request(args.event, args.head_ref, args.head_repository, args.repository):
+        print("affected checks: every check runs: the release pull request", file=sys.stderr)
+    elif args.event == "pull_request" and args.base:
         changed = changed_files(root, args.base, args.head)
     names = affected(checks, changed)
     text = json.dumps(names)

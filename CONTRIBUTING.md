@@ -14,7 +14,7 @@ task setup
 task check
 ```
 
-`task --list` names every check. CI runs one job per check, named `common / <check>`, and each job runs the task of that name. The jobs are in `.github/workflows/common-checks.yaml`. A job is skipped when no changed file can affect it: the map is in `.github/affected-checks.json`. Every check runs when the job `affected` fails.
+`task --list` names every check. CI runs one job per check, named `common / <check>`, and each job runs the task of that name. The jobs are in `.github/workflows/common-checks.yaml`. A job is skipped when no changed file can affect it: the map is in `.github/affected-checks.json`. The release pull request, from the branch `release-me/main` of this repository, runs every check, and so does every run in which the job `affected` fails.
 
 ## Commits and pull requests
 
