@@ -41,7 +41,8 @@
     "ruff.toml"
   ],
   "scripts-test": [
-    "**/*.py"
+    "**/*.py",
+    ".github/workflows/**"
   ],
   "spelling": [
     "**/*.md",
