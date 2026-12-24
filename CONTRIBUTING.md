@@ -34,7 +34,13 @@ Other repositories include `common-release.yaml` too. These changes break them:
 - a new required input or secret
 - a new right, also one of the GitHub App
 
-A change from either list is a breaking commit (`feat!:`) with a `BREAKING CHANGE:` footer.
+Other repositories include `common-scorecard.yaml` too. These changes break them:
+
+- renaming or removing the job `analysis`
+- a new required input
+- a new right
+
+A change from any of these lists is a breaking commit (`feat!:`) with a `BREAKING CHANGE:` footer.
 
 A new job in `common-checks.yaml` does not break a repository that passes a list in `checks`: the job is skipped until the list names it. The check starts to count when that repository adds the task, the map entry and the required name. A caller that leaves `checks` empty runs the new job at once, and the job fails without its task.
 
@@ -43,3 +49,5 @@ A new job in `common-checks.yaml` does not break a repository that passes a list
 The pull request runs a changed `common-checks.yaml` on this repository through the local path. For a breaking change, also open a draft pull request in `decisions` that pins the commit of your branch, and close it afterwards. Merge only a commit of a release into another repository.
 
 The checks of a pull request do not run the release job. A label that you add to the pull request starts `release.yaml`: GitHub loads both files and skips the job. The first push to `main` after the merge is the first real run. This repository releases itself with `common-release.yaml`, so a change runs here before another repository can pin it. Never try a change from a `release-me/*` branch: a label event on it runs unmerged code with the write token of the GitHub App.
+
+A pull request runs only `actionlint` and the tests for `common-scorecard.yaml`, because Scorecard publishes results only from the default branch. After the merge, look at the `scorecard` run on `main` before you merge the release pull request.

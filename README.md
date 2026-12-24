@@ -7,7 +7,7 @@
   </picture>
 </h1>
 
-**The CI checks and the release job that the repositories of ostendorf-cloud share, in two workflows**
+**The CI checks, the release job and the Scorecard job that the repositories of ostendorf-cloud share, in three workflows**
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-00656e?style=flat-square&labelColor=24292f)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/ostendorf-cloud/workflows/check.yaml?label=CI&style=flat-square&labelColor=24292f)](https://github.com/ostendorf-cloud/workflows/actions/workflows/check.yaml)
@@ -26,6 +26,8 @@
 The checks are `actions-lint`, `agents-md`, `commit-signatures`, `commit-signoff`, `commit-subjects`, `gitignore`, `license-headers`, `license-spdx`, `renovate-config`, `scripts-lint`, `scripts-test`, `spelling` and `wording`.
 
 `common-release.yaml` is a reusable workflow with one job, which runs [release-me](https://github.com/ostendorf-cloud/release-me). The job opens and updates the release pull request. After the merge of that pull request, it tags the commit and creates the release.
+
+`common-scorecard.yaml` is a reusable workflow with one job, which runs [OpenSSF Scorecard](https://github.com/ossf/scorecard-action). The job rates the including repository, publishes the result and uploads it to code scanning.
 
 ## 🚀 Quick start
 
@@ -127,6 +129,51 @@ Add this rule to `packageRules` in your `renovate.json`, so that an update of th
 ```
 
 The rule matches the file because Renovate gives every workflow of this repository the same package name.
+
+## 📊 Scorecard workflow
+
+Write `.github/workflows/scorecard.yaml` like this. Replace `<commit>` with the full commit of a release and `vX.Y.Z` with its version.
+
+```yaml
+name: scorecard
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  scorecard:
+    permissions:
+      contents: read
+      security-events: write
+      id-token: write
+    uses: ostendorf-cloud/workflows/.github/workflows/common-scorecard.yaml@<commit> # vX.Y.Z
+```
+
+The file in your repository is called `scorecard.yaml`. `common-scorecard.yaml` has no inputs and reads no variable and no secret. Its `runs-on` is fixed to `ubuntu-latest`, because the Scorecard service accepts only a literal GitHub-hosted Ubuntu label. GitHub names the check `scorecard / analysis`.
+
+If the Scorecard service rejects the result, the run fails.
+
+Add this rule to `packageRules` in your `renovate.json` in the pull request that adds the workflow, so that an update of it waits for a person:
+
+```json
+{
+  "description": "Updates of the shared Scorecard workflow stay open for a person.",
+  "matchPackageNames": ["ostendorf-cloud/workflows"],
+  "matchFileNames": [".github/workflows/scorecard.yaml"],
+  "groupName": "shared scorecard workflow",
+  "automerge": false
+}
+```
 
 ## 🛠️ Development
 
