@@ -4,6 +4,7 @@
 import re
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
 JOB = re.compile(r"^  ([A-Za-z0-9_-]+):[ \t]*$", re.MULTILINE)
 
 

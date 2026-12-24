@@ -12,17 +12,19 @@ The repositories of ostendorf-cloud and the people and agents who change them.
 
 `.github/workflows/common-checks.yaml` holds one job for each check that the repositories share. A repository includes the file with one job and pins it to a full commit. Each called job runs `task check:<name>` from the including repository. GitHub names the check `<caller job> / <check>`.
 
+`.github/workflows/common-release.yaml` holds the release job, which runs release-me. A repository includes the file, passes the private key of its GitHub App by name and reads the outputs `released` and `tag` in its own publish jobs.
+
 ## What it does not do
 
 - It holds no check logic. The logic lives in the task and the script of each repository, so `task check:<name>` does the same on a laptop as in CI.
-- It holds no job that signs or publishes. A signature names the workflow file, so moving such a job changes the identity that users verify.
+- It holds no job that signs or publishes artifacts. A signature names the workflow file, so moving such a job changes the identity that users verify. The release job creates the tag and the GitHub release.
 - It holds no job of one product. Those jobs differ between repositories.
 - It does not choose which checks a change affects. A repository's own jobs need the same list, so the job `affected` stays in each repository.
 
 ## Basics
 
 - One job per check, so each check reports on its own.
-- The condition is on the called job. The including job always runs, so every check reports, also a skipped one.
-- A job has the least rights it needs, and the workflow reads no secret.
+- The condition of a check is on the called job. The including job always runs, so every check reports, also a skipped one.
+- A job has the least rights it needs. `common-checks.yaml` reads no secret.
 - A version is a release, and a user pins its commit.
-- This repository uses its own workflow by local path, so a change runs on its own pull request.
+- This repository uses its own workflows by local path. A change to the checks runs on its own pull request. A change to the release job first runs on the push to `main`.

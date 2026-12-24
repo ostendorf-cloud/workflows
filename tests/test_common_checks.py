@@ -6,11 +6,9 @@ The standard library has no YAML parser, so the files are read as text.
 
 import re
 import unittest
-from pathlib import Path
 
-from workflow_files import jobs, rights, values
+from workflow_files import ROOT, jobs, rights, values
 
-ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 COMMON = WORKFLOWS / "common-checks.yaml"
 CHECK = WORKFLOWS / "check.yaml"
