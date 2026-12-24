@@ -70,6 +70,14 @@ class CheckKeys(unittest.TestCase):
         tasks = set(re.findall(r"check:([a-z0-9-]+)", listed[0]))
         self.assertEqual(tasks, set(affected_checks.load_map(ROOT)) - {"always"})
 
+    def test_a_change_to_a_release_workflow_runs_the_tests(self):
+        """The tests read the workflow files, so a change to one can break them."""
+        checks = affected_checks.load_map(ROOT)
+        for name in ("common-release.yaml", "release.yaml"):
+            with self.subTest(workflow=name):
+                changed = [f".github/workflows/{name}"]
+                self.assertIn("scripts-test", affected_checks.affected(checks, changed))
+
 
 class Main(unittest.TestCase):
     def write_map(self, root: Path, name: str, data: object) -> None:
