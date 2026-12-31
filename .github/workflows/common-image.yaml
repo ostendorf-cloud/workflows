@@ -292,18 +292,38 @@ jobs:
             jq -er '.token | strings | select(length > 0)')
           status=$(curl -sS -H "Authorization: Bearer $bearer" -D headers -o refs -w '%{http_code}' \
             "https://ghcr.io/v2/$package/referrers/$digest")
-          unsigned=false
+          unsigned=true
+          check_referrers() {
+            # Only known SBOM types rule out a signature. Verify anything unfamiliar.
+            local result
+            result=$(jq -ser '
+              if length == 1 and (.[0] |
+                .schemaVersion == 2 and .mediaType == "application/vnd.oci.image.index.v1+json" and
+                (.manifests | type == "array" and all(.[];
+                  .mediaType == "application/vnd.oci.image.manifest.v1+json" and
+                  (.digest | test("^sha256:[0-9a-f]{64}\\z")) and
+                  (.size | type == "number" and . > 0 and . == floor) and
+                  (.artifactType | type == "string" and length > 0))))
+              then
+                if all(.[0].manifests[];
+                  .artifactType == "application/spdx+json" or
+                  .artifactType == "application/vnd.cyclonedx+json")
+                then "unsigned" else "verify" end
+              else error("Invalid OCI referrers index") end
+            ' "$1")
+            if [[ "$result" != unsigned ]]; then unsigned=false; fi
+          }
           case "$status" in
             200)
-              jq -se 'length == 1 and .[0].schemaVersion == 2 and (.[0].manifests | type == "array")' refs
-              if jq -e '.manifests == []' refs && ! grep -qi '^link:' headers; then unsigned=true; fi ;;
-            404) unsigned=true ;;
+              if grep -qi '^link:' headers; then exit 1; else [[ $? == 1 ]]; fi
+              check_referrers refs ;;
+            404) ;;
             *) exit 1 ;;
           esac
-          for tag in "${digest/:/-}" "${digest/:/-}.sig"; do
-            lookup "$tag"
-            if $present; then unsigned=false; fi
-          done
+          lookup "${digest/:/-}"
+          if $present; then check_referrers actual; fi
+          lookup "${digest/:/-}.sig"
+          if $present; then unsigned=false; fi
           if $unsigned; then cosign sign --yes "$IMAGE@$digest"; fi
           cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity "https://github.com/$WORKFLOW_REF" \

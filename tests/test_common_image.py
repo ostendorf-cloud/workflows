@@ -19,6 +19,29 @@ IMAGE = "ghcr.io/example/server"
 SOURCE = {"name": IMAGE, "context": ".", "file": "build/Containerfile"}
 
 
+INDEX = "application/vnd.oci.image.index.v1+json"
+MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json"
+
+
+def referrers(*types: str, media_type: str = INDEX) -> str:
+    return json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": media_type,
+            "manifests": [
+                {
+                    "mediaType": MANIFEST,
+                    "artifactType": kind,
+                    "digest": "sha256:" + hashlib.sha256(kind.encode()).hexdigest(),
+                    "size": 512,
+                }
+                for kind in types
+            ],
+        }
+    )
+
+
 def blocks(job: str, workflow: Path = COMMON) -> list[str]:
     return [
         textwrap.dedent(body)
@@ -275,7 +298,7 @@ curl() {
     case "$*" in
       */token*) echo '{"token":"fixture"}' ;;
       *)
-        touch headers
+        echo "$HEADERS" > headers
         echo "$REFERRERS" > refs
         echo "${STATUS-404}" ;;
     esac
@@ -316,8 +339,9 @@ cosign() {
     case "$1" in
       sign)
         if [[ "$INTERRUPT" == true ]]; then return 1; fi
-        echo valid >> "$signature" ;;
-      verify) [[ $(cat "$signature") == valid && "$INVALID" != true ]] ;;
+        echo "$SIGNED_INDEX" > "$signature"
+        echo "$target" >> signed ;;
+      verify) [[ $(cat signed) == "$target" && "$INVALID" != true ]] ;;
       *) return 1 ;;
     esac
 }
@@ -325,6 +349,7 @@ cosign() {
         self.output.unlink(missing_ok=True)
         return self.execute(
             stub + blocks("merge")[0],
+            SIGNED_INDEX=referrers(BUNDLE),
             WORKFLOW_REF="example/workflows/.github/workflows/common-image.yaml@" + "1" * 40,
             **env,
         )
@@ -344,7 +369,7 @@ cosign() {
             self.assertEqual(self.output.read_text().strip(), f"digest={digest}")
             self.assertEqual(alias.read_bytes(), version.read_bytes())
         self.assertEqual((self.root / "writes").read_text().splitlines(), ["1.2.3", "latest"])
-        self.assertEqual((self.root / digest.replace(":", "-")).read_text(), "valid\n")
+        self.assertEqual((self.root / "signed").read_text().splitlines(), [f"{IMAGE}@{digest}"])
         verify = (
             "verify --certificate-oidc-issuer https://token.actions.githubusercontent.com "
             "--certificate-identity https://github.com/example/workflows/.github/workflows/common-image.yaml@"
@@ -391,18 +416,48 @@ cosign() {
         self.assertFalse(self.merge(CORRUPT="true"))
         self.assertFalse((self.root / "calls").exists())
 
+    def test_sbom_referrer(self) -> None:
+        self.prepare()
+        for _ in range(2):
+            self.assertTrue(
+                self.merge(STATUS="200", REFERRERS=referrers("application/spdx+json")), self.log
+            )
+        self.assertEqual((self.root / "calls").read_text().count("sign --yes"), 1)
+
+    def test_empty_fallback(self) -> None:
+        self.prepare()
+        self.assertFalse(self.merge(STATUS="503"))
+        digest = "sha256-" + hashlib.sha256((self.root / "1.2.3").read_bytes()).hexdigest()
+        (self.root / digest).write_text(referrers())
+        for _ in range(2):
+            self.assertTrue(self.merge(), self.log)
+        self.assertEqual((self.root / "calls").read_text().count("sign --yes"), 1)
+
     def test_signature_errors(self) -> None:
         self.prepare()
         self.assertFalse(self.merge(STATUS="503"))
         digest = "sha256-" + hashlib.sha256((self.root / "1.2.3").read_bytes()).hexdigest()
         self.assertFalse(self.merge(FAIL=digest))
+        self.assertFalse(self.merge(FAIL=digest + ".sig"))
+        for body in ("{}", referrers(media_type=MANIFEST), referrers("")):
+            self.assertFalse(self.merge(STATUS="200", REFERRERS=body, LATEST="true"))
+            self.assertFalse(self.output.exists())
+            self.assertFalse((self.root / "latest").exists())
+            (self.root / digest).write_text(body)
+            self.assertFalse(self.merge(LATEST="true"))
+            (self.root / digest).unlink()
+        self.assertFalse(self.merge(STATUS="200", REFERRERS=referrers(), HEADERS="Link: <next>"))
         self.assertFalse((self.root / "calls").exists())
-        self.assertFalse(self.merge(STATUS="200", REFERRERS="{}"))
-        self.assertFalse(self.merge(STATUS="200", REFERRERS='{"schemaVersion":2,"manifests":[{}]}'))
+        self.assertFalse(
+            self.merge(STATUS="200", REFERRERS=referrers("application/spdx+json", BUNDLE))
+        )
+        legacy = self.root / (digest + ".sig")
+        legacy.write_text("invalid")
+        self.assertFalse(self.merge(LATEST="true"))
+        legacy.unlink()
         self.assertNotIn("sign --yes", (self.root / "calls").read_text())
         self.assertFalse(self.merge(INVALID="true", LATEST="true"))
-        (self.root / digest).write_text("invalid")
-        self.assertFalse(self.merge(LATEST="true"))
+        self.assertFalse(self.merge(INVALID="true", LATEST="true"))
         self.assertEqual((self.root / "calls").read_text().count("sign --yes"), 1)
         self.assertFalse(self.output.exists())
         self.assertFalse((self.root / "latest").exists())
