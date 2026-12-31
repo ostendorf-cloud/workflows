@@ -18,10 +18,12 @@ The repositories of ostendorf-cloud and the people and agents who change them.
 
 `.github/workflows/common-codeql.yaml` holds the CodeQL job, one for each language that the including repository names. It analyzes that repository and uploads the result to code scanning. CodeQL has no task.
 
+`.github/workflows/common-image.yaml` builds images on native amd64 and arm64 runners. A pull request only builds. A release can publish the platform digests to GHCR and sign the combined index with Cosign.
+
 ## What it does not do
 
 - It holds no check logic. The logic lives in the task and the script of each repository, so `task check:<name>` does the same on a laptop as in CI.
-- It holds no job that signs or publishes artifacts. A signature names the workflow file, so moving such a job changes the identity that users verify. The release job creates the tag and the GitHub release. The Scorecard job publishes its results, which are no artifact, and gets an identity token for that.
+- The image workflow creates no release. The release job owns the tag and the GitHub release. Other artifacts stay with the caller because moving a signing job changes the identity that users verify.
 - It holds no job of one product. Those jobs differ between repositories.
 - It does not choose which checks a change affects. A repository's own jobs need the same list, so the job `affected` stays in each repository.
 

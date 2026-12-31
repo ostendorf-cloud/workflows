@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: Apache-2.0
+name: common-image
+
+on:
+  workflow_call:
+    inputs:
+      images:
+        description: JSON array of GHCR images with name, context, file and optional args and provenance.
+        required: true
+        type: string
+      tags:
+        description: JSON array of release versions.
+        type: string
+        default: '[]'
+      publish:
+        type: boolean
+        default: false
+      latest:
+        type: boolean
+        default: false
+    outputs:
+      digest:
+        description: Signed index digest for a single published image.
+        value: ${{ jobs.merge.outputs.digest }}
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.inputs.outputs.images }}
+      tags: ${{ steps.inputs.outputs.tags }}
+      publish: ${{ steps.inputs.outputs.publish }}
+    steps:
+      - id: inputs
+        env:
+          IMAGES: ${{ inputs.images }}
+          TAGS: ${{ inputs.tags }}
+          OWNER: ${{ github.repository_owner }}
+          LATEST: ${{ inputs.latest }}
+          PUBLISH: >-
+            ${{ inputs.publish && (
+              ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+                github.ref == 'refs/heads/main' && github.ref_protected) ||
+              (github.event_name == 'release' && github.event.action == 'published' &&
+                startsWith(github.ref, 'refs/tags/v'))) }}
+        run: |
+          images=$(jq -cen --argjson list "$IMAGES" '
+            def path: test("^(\\./)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*\\z");
+            $list | select(type == "array" and length > 0 and length <= 128)
+            | select(all(.[];
+                (.name | startswith("ghcr.io/" + (env.OWNER | ascii_downcase) + "/") and
+                  test("^ghcr\\.io/[a-z0-9-]+/[a-z0-9]+([._-][a-z0-9]+)*\\z") and length <= 255) and
+                (.context == "." or (.context | path)) and (.file | path) and
+                (.args == null or (.args | type == "string")) and
+                (.provenance == null or .provenance == "min" or .provenance == "max")))
+            | select(length == (unique_by(.name) | length))
+            | map(. + {id: (.name | split("/") | last)})')
+          tags=$(jq -ren --argjson list "$TAGS" '
+            $list | select(type == "array" and (env.PUBLISH != "true" or length > 0))
+            | select(all(.[]; length <= 128 and test("^v?[0-9]+(\\.[0-9]+){2}(-[a-zA-Z0-9.-]+)?\\z")))
+            | map(ltrimstr("v")) | select(length == (unique | length))
+            | select(env.LATEST != "true" or (length == 1 and (first | contains("-") | not)))
+            | join(" ")')
+          printf 'images=%s\ntags=%s\npublish=%s\n' "$images" "$tags" "$PUBLISH" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: validate
+    if: needs.validate.outputs.publish == 'false'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.validate.outputs.images) }}
+        arch: [amd64, arm64]
+        include:
+          - { arch: amd64, platform: linux/amd64, runner: ubuntu-latest }
+          - { arch: arm64, platform: linux/arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: image
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.file }}
+          build-args: ${{ matrix.image.args }}
+          platforms: ${{ matrix.platform }}
+          sbom: generator=docker/buildkit-syft-scanner:1.9.0@sha256:e930c2697be77cb7271d316ecfa78768b5eac73de3b16018ed38eb0ea0b5a7cb
+          provenance: mode=${{ matrix.image.provenance || 'max' }}
+          push: false
+
+  publish:
+    needs: validate
+    if: needs.validate.outputs.publish == 'true'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.validate.outputs.images) }}
+        arch: [amd64, arm64]
+        include:
+          - { arch: amd64, platform: linux/amd64, runner: ubuntu-latest }
+          - { arch: arm64, platform: linux/arm64, runner: ubuntu-24.04-arm }
+    env:
+      IMAGE: ${{ matrix.image.name }}
+      TAGS: ${{ needs.validate.outputs.tags }}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - &absent
+        name: Require unused versions
+        run: |
+          for tag in $TAGS; do
+            if result=$(docker buildx imagetools inspect "$IMAGE:$tag" 2>&1); then
+              echo "::error::$IMAGE:$tag already exists. Publication stopped."
+              exit 1
+            fi
+            [[ "$result" == "ERROR: $IMAGE:$tag: not found" ]] || { echo "$result"; exit 1; }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: image
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.file }}
+          build-args: ${{ matrix.image.args }}
+          platforms: ${{ matrix.platform }}
+          sbom: generator=docker/buildkit-syft-scanner:1.9.0@sha256:e930c2697be77cb7271d316ecfa78768b5eac73de3b16018ed38eb0ea0b5a7cb
+          provenance: mode=${{ matrix.image.provenance || 'max' }}
+          outputs: type=image,name=${{ matrix.image.name }},push-by-digest=true,name-canonical=true,push=true
+      - name: Save digest
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s' "$DIGEST" > "$RUNNER_TEMP/digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ github.run_id }}-${{ matrix.image.id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest
+          if-no-files-found: error
+          overwrite: true
+
+  merge:
+    needs: [validate, publish]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.validate.outputs.images) }}
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    env:
+      IMAGE: ${{ matrix.image.name }}
+      TAGS: ${{ needs.validate.outputs.tags }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ github.run_id }}-${{ matrix.image.id }}-amd64
+          path: amd64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ github.run_id }}-${{ matrix.image.id }}-arm64
+          path: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - *absent
+      - id: index
+        shell: bash
+        env:
+          SINGLE: ${{ fromJSON(needs.validate.outputs.images)[1] == null }}
+        run: |
+          for arch in amd64 arm64; do
+            [[ $(find "$arch" -mindepth 1) == "$arch/digest" ]]
+            [[ $(wc -c < "$arch/digest") == 71 && $(cat "$arch/digest") =~ ^sha256:[0-9a-f]{64}$ ]]
+            docker buildx imagetools inspect "$IMAGE@$(cat "$arch/digest")" --raw > "$arch.json"
+            jq -e --arg arch "$arch" '
+              .manifests | sort_by(.platform.os) | length == 2 and
+              .[0].platform.os == "linux" and .[0].platform.architecture == $arch and
+              .[1].annotations["vnd.docker.reference.type"] == "attestation-manifest" and
+              .[1].annotations["vnd.docker.reference.digest"] == .[0].digest
+            ' "$arch.json"
+          done
+          amd=$(cat amd64/digest)
+          arm=$(cat arm64/digest)
+          [[ "$amd" != "$arm" ]]
+          args=()
+          for tag in $TAGS; do args+=(--tag "$IMAGE:$tag"); done
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$amd" "$IMAGE@$arm"
+          digest=$(docker buildx imagetools inspect "$IMAGE:${TAGS%% *}" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect "$IMAGE@$digest" --raw | jq -e -s '
+            ([.[0,1].manifests[].digest] | sort) == ([.[2].manifests[].digest] | sort)
+          ' amd64.json arm64.json -
+          cosign sign --yes "$IMAGE@$digest"
+          echo "SIGNED=$digest" >> "$GITHUB_ENV"
+          if [[ "$SINGLE" == true ]]; then echo "digest=$digest" >> "$GITHUB_OUTPUT"; fi
+      - name: Move latest only for the current stable release
+        if: inputs.latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$current" == "v$TAGS" ]]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$SIGNED"
+          fi
