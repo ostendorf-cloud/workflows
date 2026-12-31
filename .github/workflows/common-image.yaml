@@ -8,6 +8,10 @@ on:
         description: JSON array of GHCR images with name, context, file and optional args and provenance.
         required: true
         type: string
+      ref:
+        description: Exact release tag or full commit in the caller repository.
+        type: string
+        default: ''
       tags:
         description: JSON array of release versions.
         type: string
@@ -31,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      sha: ${{ steps.inputs.outputs.sha }}
       images: ${{ steps.inputs.outputs.images }}
       tags: ${{ steps.inputs.outputs.tags }}
       publish: ${{ steps.inputs.outputs.publish }}
@@ -38,6 +43,8 @@ jobs:
       - id: inputs
         shell: bash
         env:
+          SOURCE: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
           IMAGES: ${{ inputs.images }}
           TAGS: ${{ inputs.tags }}
           OWNER: ${{ github.repository_owner }}
@@ -50,6 +57,25 @@ jobs:
           if [ "$GITHUB_REF" != refs/heads/main ]; then
             PUBLISH=false
           fi
+          sha=$GITHUB_SHA
+          if [[ -n "$SOURCE" ]]; then
+            sha=${SOURCE,,}
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              [[ ${#SOURCE} -le 128 && "$SOURCE" =~ ^v?[0-9]+(\.[0-9]+){2}(-[a-zA-Z0-9.-]+)?$ ]]
+              git check-ref-format "refs/tags/$SOURCE"
+              object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$SOURCE" |
+                jq -ce --arg ref "refs/tags/$SOURCE" 'select(.ref == $ref) | .object')
+              while [[ $(jq -r .type <<< "$object") == tag ]]; do
+                sha=$(jq -er .sha <<< "$object")
+                [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+                object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" | jq -ce .object)
+              done
+              sha=$(jq -er 'select(.type == "commit") | .sha' <<< "$object")
+            fi
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" | jq -e --arg sha "$sha" '.sha == $sha'
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           images=$(jq -cen --argjson list "$IMAGES" '
             def path: test("^(\\./)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*\\z");
             $list | select(type == "array" and length > 0 and length <= 128)
@@ -85,6 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.validate.outputs.sha }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -116,26 +143,15 @@ jobs:
           - { arch: arm64, platform: linux/arm64, runner: ubuntu-24.04-arm }
     env:
       IMAGE: ${{ matrix.image.name }}
-      TAGS: ${{ needs.validate.outputs.tags }}
     steps:
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - &absent
-        name: Require unused versions
-        run: |
-          for tag in $TAGS; do
-            if result=$(docker buildx imagetools inspect "$IMAGE:$tag" 2>&1); then
-              echo "::error::$IMAGE:$tag already exists. Publication stopped."
-              exit 1
-            fi
-            [[ "$result" == "ERROR: $IMAGE:$tag: not found" ]] || { echo "$result"; exit 1; }
-          done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.validate.outputs.sha }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -196,48 +212,133 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.7
-      - *absent
       - id: index
         shell: bash
         env:
           WORKFLOW_REF: ${{ fromJSON(toJSON(job)).workflow_ref }}
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ inputs.latest }}
           SINGLE: ${{ fromJSON(needs.validate.outputs.images)[1] == null }}
         run: |
+          [[ -n "$WORKFLOW_REF" ]]
+          sources=()
           for arch in amd64 arm64; do
-            [[ $(find "$arch" -mindepth 1) == "$arch/digest" ]]
-            [[ $(wc -c < "$arch/digest") == 71 && $(cat "$arch/digest") =~ ^sha256:[0-9a-f]{64}$ ]]
-            docker buildx imagetools inspect "$IMAGE@$(cat "$arch/digest")" --raw > "$arch.json"
+            file="$arch/digest"
+            [[ $(find "$arch" -mindepth 1) == "$file" && -f "$file" && ! -L "$file" ]]
+            sha=$(cat "$file")
+            [[ $(wc -c < "$file") == 71 && "$sha" =~ ^sha256:[0-9a-f]{64}$ ]]
+            sources+=("$IMAGE@$sha")
+            docker buildx imagetools inspect "$IMAGE@$sha" --raw > "$arch.json"
+            echo "${sha#sha256:}  $arch.json" | sha256sum --check
             jq -e --arg arch "$arch" '
-              .manifests | sort_by(.platform.os) | length == 2 and
-              .[0].platform.os == "linux" and .[0].platform.architecture == $arch and
-              .[1].annotations["vnd.docker.reference.type"] == "attestation-manifest" and
-              .[1].annotations["vnd.docker.reference.digest"] == .[0].digest
+              .schemaVersion == 2 and .mediaType == "application/vnd.oci.image.index.v1+json" and
+              (.manifests | sort_by(.platform.os) |
+                length == 2 and all(.[];
+                  .mediaType == "application/vnd.oci.image.manifest.v1+json" and
+                  (.size | type == "number" and . > 0) and
+                  (.digest | test("^sha256:[0-9a-f]{64}\\z"))) and
+                .[0].platform.os == "linux" and .[0].platform.architecture == $arch and
+                .[0].annotations["vnd.docker.reference.type"] == null and
+                .[1].platform.os == "unknown" and .[1].platform.architecture == "unknown" and
+                .[1].annotations["vnd.docker.reference.type"] == "attestation-manifest" and
+                .[1].annotations["vnd.docker.reference.digest"] == .[0].digest)
             ' "$arch.json"
           done
-          amd=$(cat amd64/digest)
-          arm=$(cat arm64/digest)
-          [[ "$amd" != "$arm" ]]
-          args=()
-          for tag in $TAGS; do args+=(--tag "$IMAGE:$tag"); done
-          docker buildx imagetools create "${args[@]}" "$IMAGE@$amd" "$IMAGE@$arm"
-          digest=$(docker buildx imagetools inspect "$IMAGE:${TAGS%% *}" --format '{{.Manifest.Digest}}')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          docker buildx imagetools inspect "$IMAGE@$digest" --raw | jq -e -s '
+          [[ "${sources[0]}" != "${sources[1]}" ]]
+          # Buildx prints the combined bytes followed by one newline in dry-run mode.
+          docker buildx imagetools create --dry-run "${sources[@]}" > expected
+          [[ $(tail -c 1 expected | wc -l) == 1 ]]
+          truncate -s -1 expected
+          jq -se '
+            length == 3 and .[2].schemaVersion == 2 and
+            .[2].mediaType == .[0].mediaType and
+            (.[2].manifests | unique_by(.digest) | length == 4) and
             ([.[0,1].manifests[]] | sort) == (.[2].manifests | sort)
-          ' amd64.json arm64.json -
-          cosign sign --yes "$IMAGE@$digest"
+          ' amd64.json arm64.json expected
+          hash=$(sha256sum expected)
+          digest="sha256:${hash%% *}"
+          lookup() {
+            present=false
+            if docker buildx imagetools inspect "$IMAGE:$1" --raw > actual 2> error; then
+              [[ -s actual ]]
+              present=true
+            else
+              [[ ! -s actual && $(cat error) == "ERROR: $IMAGE:$1: not found" ]] || { cat error >&2; exit 1; }
+            fi
+          }
+          missing=()
+          for tag in $TAGS; do
+            lookup "$tag"
+            if $present; then cmp expected actual; else missing+=("$tag"); fi
+          done
+          for tag in "${missing[@]}"; do
+            lookup "$tag"
+            if $present; then
+              cmp expected actual
+            else
+              docker buildx imagetools create --tag "$IMAGE:$tag" "${sources[@]}"
+            fi
+          done
+          for tag in $TAGS; do
+            lookup "$tag"
+            $present
+            cmp expected actual
+          done
+          # Cosign can fall back to legacy verification on a bundle read error.
+          # Check native referrers and both GHCR fallback tags before signing.
+          package=${IMAGE#ghcr.io/}
+          bearer=$(curl -fsS -u "$GITHUB_ACTOR:$GH_TOKEN" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:$package:pull" |
+            jq -er '.token | strings | select(length > 0)')
+          status=$(curl -sS -H "Authorization: Bearer $bearer" -D headers -o refs -w '%{http_code}' \
+            "https://ghcr.io/v2/$package/referrers/$digest")
+          unsigned=true
+          check_referrers() {
+            # Only known SBOM types rule out a signature. Verify anything unfamiliar.
+            local result
+            result=$(jq -ser '
+              if length == 1 and (.[0] |
+                .schemaVersion == 2 and .mediaType == "application/vnd.oci.image.index.v1+json" and
+                (.manifests | type == "array" and all(.[];
+                  .mediaType == "application/vnd.oci.image.manifest.v1+json" and
+                  (.digest | test("^sha256:[0-9a-f]{64}\\z")) and
+                  (.size | type == "number" and . > 0 and . == floor) and
+                  (.artifactType | type == "string" and length > 0))))
+              then
+                if all(.[0].manifests[];
+                  .artifactType == "application/spdx+json" or
+                  .artifactType == "application/vnd.cyclonedx+json")
+                then "unsigned" else "verify" end
+              else error("Invalid OCI referrers index") end
+            ' "$1")
+            if [[ "$result" != unsigned ]]; then unsigned=false; fi
+          }
+          case "$status" in
+            200)
+              if grep -qi '^link:' headers; then exit 1; else [[ $? == 1 ]]; fi
+              check_referrers refs ;;
+            404) ;;
+            *) exit 1 ;;
+          esac
+          lookup "${digest/:/-}"
+          if $present; then check_referrers actual; fi
+          lookup "${digest/:/-}.sig"
+          if $present; then unsigned=false; fi
+          if $unsigned; then cosign sign --yes "$IMAGE@$digest"; fi
           cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity "https://github.com/$WORKFLOW_REF" \
             --certificate-github-workflow-repository "$GITHUB_REPOSITORY" \
             --certificate-github-workflow-ref "$GITHUB_REF" "$IMAGE@$digest"
-          echo "SIGNED=$digest" >> "$GITHUB_ENV"
-          if [[ "$SINGLE" == true ]]; then echo "digest=$digest" >> "$GITHUB_OUTPUT"; fi
-      - name: Move latest only for the current stable release
-        if: inputs.latest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          if [[ "$current" == "v$TAGS" ]]; then
-            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$SIGNED"
+          if [[ "$LATEST" == true ]]; then
+            current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [[ "$current" == "v$TAGS" ]]; then
+              lookup latest
+              if ! $present || ! cmp -s expected actual; then
+                docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$digest"
+                lookup latest
+                $present
+                cmp expected actual
+              fi
+            fi
           fi
+          if [[ "$SINGLE" == true ]]; then echo "digest=$digest" >> "$GITHUB_OUTPUT"; fi
