@@ -84,6 +84,7 @@ class ImageContractTest(unittest.TestCase):
             ):
                 self.assertIn(part, job)
         self.assertIn("push: false", workflow["build"])
+        self.assertIn("ref: ${{ github.sha }}", workflow["publish"])
         self.assertIn("push-by-digest=true,name-canonical=true,push=true", workflow["publish"])
         self.assertNotIn("run_attempt", COMMON.read_text(encoding="utf-8"))
         self.assertIn("overwrite: true", workflow["publish"])
@@ -129,6 +130,42 @@ class ImageStepsTest(unittest.TestCase):
         )
         self.log = result.stdout + result.stderr
         return result.returncode == 0
+
+    def test_release_source(self) -> None:
+        gate = jobs(COMMON)["validate"]
+        self.assertIn("TAG_PROTECTED: ${{ github.ref_protected }}", gate)
+        script = """
+            gh() {
+              case "$2" in
+                repos/example/server/branches/main) echo "$BRANCH" ;;
+                repos/example/server/compare/abc...def) echo "$COMPARISON" ;;
+                *) return 1 ;;
+              esac
+            }
+        """ + blocks("validate")[0]
+        for tag, main, base, allowed in (
+            ("false", True, "abc", False),
+            ("true", False, "abc", False),
+            ("true", True, "other", False),
+            ("true", True, "abc", True),
+        ):
+            with self.subTest(tag=tag, main=main, base=base):
+                self.output.unlink(missing_ok=True)
+                result = self.execute(
+                    script,
+                    GITHUB_EVENT_NAME="release",
+                    GITHUB_REPOSITORY="example/server",
+                    GITHUB_SHA="abc",
+                    TAG_PROTECTED=tag,
+                    BRANCH=json.dumps({"protected": main, "commit": {"sha": "def"}}),
+                    COMPARISON=json.dumps({"merge_base_commit": {"sha": base}}),
+                    OWNER="example",
+                    IMAGES=json.dumps([SOURCE]),
+                    TAGS='["v1.2.3"]',
+                    PUBLISH="true",
+                )
+                self.assertEqual(result, allowed, self.log)
+                self.assertEqual(self.output.exists(), allowed)
 
     def test_validation(self) -> None:
         def valid(images: list[dict[str, str]], tags: list[str], latest: str = "false") -> bool:
