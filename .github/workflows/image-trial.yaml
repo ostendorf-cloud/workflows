@@ -4,6 +4,11 @@ name: image-trial
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Source release tag or commit (defaults to the event commit)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -37,6 +42,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/common-image.yaml
     with:
+      ref: ${{ inputs.ref }}
       images: *images
       tags: '["0.0.0-trial.${{ github.run_id }}"]'
       publish: true

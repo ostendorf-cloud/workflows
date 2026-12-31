@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Contract and failure cases for common-image.yaml."""
 
+import hashlib
 import json
 import re
 import subprocess
@@ -16,7 +17,6 @@ COMMON = WORKFLOWS / "common-image.yaml"
 TRIAL = WORKFLOWS / "image-trial.yaml"
 IMAGE = "ghcr.io/example/server"
 SOURCE = {"name": IMAGE, "context": ".", "file": "build/Containerfile"}
-AMD, ARM, INDEX = ("sha256:" + digit * 64 for digit in "abc")
 
 
 def blocks(job: str, workflow: Path = COMMON) -> list[str]:
@@ -58,9 +58,9 @@ class ImageContractTest(unittest.TestCase):
         self.assertEqual(rights(workflow["publish"], "    "), write)
         self.assertEqual(rights(workflow["merge"], "    "), write | {"id-token: write"})
         self.assertEqual(values(workflow["merge"], "needs"), ["[validate, publish]"])
-        self.assertIn("- *absent", workflow["merge"])
+        self.assertNotIn("Require unused versions", text)
         self.assertIn("WORKFLOW_REF: ${{ fromJSON(toJSON(job)).workflow_ref }}", workflow["merge"])
-        self.assertIn("if: inputs.latest", workflow["merge"])
+        self.assertIn("LATEST: ${{ inputs.latest }}", workflow["merge"])
 
     def test_native_builds_and_retry(self) -> None:
         workflow = jobs(COMMON)
@@ -81,7 +81,8 @@ class ImageContractTest(unittest.TestCase):
             ):
                 self.assertIn(part, job)
         self.assertIn("push: false", workflow["build"])
-        self.assertIn("ref: ${{ github.sha }}", workflow["publish"])
+        for job in ("build", "publish"):
+            self.assertIn("ref: ${{ needs.validate.outputs.sha }}", workflow[job])
         self.assertIn("push-by-digest=true,name-canonical=true,push=true", workflow["publish"])
         self.assertNotIn("run_attempt", COMMON.read_text(encoding="utf-8"))
         self.assertIn("overwrite: true", workflow["publish"])
@@ -101,6 +102,7 @@ class ImageContractTest(unittest.TestCase):
         self.assertIn("github.ref_protected", trial["check-ref"])
         self.assertEqual(values(trial["publish"], "needs"), ["check-ref"])
         self.assertEqual(values(trial["publish"], "if"), [])
+        self.assertIn("ref: ${{ inputs.ref }}", trial["publish"])
         self.assertIn("0.0.0-trial.${{ github.run_id }}", trial["publish"])
         self.assertTrue((ROOT / "tests/fixtures/image/Containerfile").is_file())
 
@@ -120,6 +122,9 @@ class ImageStepsTest(unittest.TestCase):
                 "IMAGE": IMAGE,
                 "GITHUB_OUTPUT": str(self.output),
                 "GITHUB_ENV": "env",
+                "GITHUB_SHA": "f" * 40,
+                "GITHUB_REPOSITORY": "example/server",
+                "GITHUB_REF": "refs/heads/main",
                 "TAGS": "1.2.3",
                 "SINGLE": "true",
                 **env,
@@ -183,111 +188,221 @@ class ImageStepsTest(unittest.TestCase):
             self.assertFalse(valid([SOURCE], tags, "true"))
         self.assertTrue(valid([SOURCE], ["1.2.3-rc.1"]))
 
-    def test_only_confirmed_absence_allows_a_build(self) -> None:
-        guard = blocks("publish")[0]
-        self.assertFalse(self.execute("docker() { return 0; }\n" + guard))
-        self.assertIn("already exists", self.log)
-        fake = 'docker() { echo "$ERROR"; return 1; }\n'
-        for error in ("unauthorized", "buildx: not found", "ERROR: timeout"):
-            self.assertFalse(self.execute(fake + guard, ERROR=error))
-        self.assertTrue(self.execute(fake + guard, ERROR=f"ERROR: {IMAGE}:1.2.3: not found"))
+    def test_source(self) -> None:
+        script = """
+gh() {
+    case "$2" in
+      repos/example/server/git/ref/tags/v1.2.3) echo "$OBJECT" ;;
+      repos/example/server/git/tags/$ANNOTATED)
+        jq -n --argjson object "$PEELED" '{object:$object}' ;;
+      repos/example/server/git/commits/$COMMIT) echo "$PEELED" ;;
+      *) return 1 ;;
+    esac
+}
+""" + blocks("validate")[0]
+        commit = "a" * 40
+        annotated = "b" * 40
+        for source, kind, expected in (
+            ("", "", "f" * 40),
+            (commit.upper(), "", commit),
+            ("v1.2.3", "commit", commit),
+            ("v1.2.3", "tag", commit),
+            ("v1.2.3", "tree", ""),
+            ("v1.2.3", "ambiguous", ""),
+            ("main", "", ""),
+            ("v1.2.3^{}", "", ""),
+            ("v1.2.3\n", "", ""),
+            ("v1.2.4", "", ""),
+            (annotated, "", ""),
+        ):
+            with self.subTest(source=source, kind=kind):
+                self.output.unlink(missing_ok=True)
+                obj = {"type": kind, "sha": annotated if kind == "tag" else commit}
+                result = self.execute(
+                    script,
+                    SOURCE=source,
+                    OWNER="example",
+                    IMAGES=json.dumps([SOURCE]),
+                    TAGS='["1.2.3-stage.4"]',
+                    PUBLISH="true",
+                    LATEST="false",
+                    COMMIT=commit,
+                    ANNOTATED=annotated,
+                    OBJECT=json.dumps(
+                        [obj] if kind == "ambiguous" else {"ref": "refs/tags/v1.2.3", "object": obj}
+                    ),
+                    PEELED=json.dumps({"type": "commit", "sha": commit}),
+                )
+                self.assertEqual(result, bool(expected), self.log)
+                if expected:
+                    lines = self.output.read_text().splitlines()
+                    self.assertIn(f"sha={expected}", lines)
+                    self.assertIn("tags=1.2.3-stage.4", lines)
 
-    def test_join_after_partial_rerun(self) -> None:
-        join = """
+    def platform(self, arch: str, digits: str, link: bool = True) -> str:
+        digest, attestation = ("sha256:" + digit * 64 for digit in digits)
+        descriptor = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "size": 100}
+        index = {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": [
+                descriptor | {"digest": digest, "platform": {"os": "linux", "architecture": arch}},
+                descriptor
+                | {
+                    "digest": attestation,
+                    "platform": {"os": "unknown", "architecture": "unknown"},
+                    "annotations": {
+                        "vnd.docker.reference.type": "attestation-manifest",
+                        "vnd.docker.reference.digest": digest if link else attestation,
+                    },
+                },
+            ],
+        }
+        data = json.dumps(index).encode()
+        sha = "sha256:" + hashlib.sha256(data).hexdigest()
+        (self.root / sha).write_bytes(data)
+        return sha
+
+    def prepare(self) -> None:
+        for arch, digits in (("amd64", "ab"), ("arm64", "cd")):
+            (self.root / arch).mkdir()
+            (self.root / arch / "digest").write_text(self.platform(arch, digits))
+
+    def merge(self, **env: str) -> bool:
+        stub = """
+gh() { echo "${CURRENT-v1.2.3}"; }
+curl() {
+    case "$*" in
+      */token*) echo '{"token":"fixture"}' ;;
+      *)
+        touch headers
+        echo "$REFERRERS" > refs
+        echo "${STATUS-404}" ;;
+    esac
+}
 docker() {
+    tag=${4##*:}
     case "$3:$4" in
-      create:*) echo "$*" >> created ;;
-      inspect:*@$AMD) echo "$X86" ;;
-      inspect:*@$ARM) echo "$A64" ;;
-      inspect:*@$INDEX) echo "$BOTH" ;;
-      inspect:*) echo "$INDEX" ;;
+      inspect:*@*) cat "${4#*@}" ;;
+      inspect:*)
+        if [[ "$tag" == "$FAIL" ]]; then echo "ERROR: timeout" >&2; return 1; fi
+        if [[ "$RACE" == "$tag" ]]; then
+          if [[ -e checked ]]; then echo conflict; return; fi
+          touch checked
+        fi
+        if [[ -f "$tag" ]]; then cat "$tag"; return; fi
+        echo "ERROR: $4: not found" >&2
+        return 1 ;;
+      create:--dry-run)
+        jq -s '.[0].manifests += .[1].manifests | .[0]' "${5#*@}" "${6#*@}" ;;
+      create:--tag)
+        tag=${5##*:}
+        echo "$tag" >> writes
+        if [[ "$tag" == latest ]]; then
+          cat "${6#*@}" > latest
+        else
+          jq -sj '.[0].manifests += .[1].manifests | .[0]' "${6#*@}" "${7#*@}" > "$tag"
+          if [[ "$CORRUPT" == true ]]; then echo >> "$tag"; fi
+          cp "$tag" "sha256:$(sha256sum "$tag" | cut -d' ' -f1)"
+        fi ;;
+      *) return 1 ;;
     esac
 }
 cosign() {
     echo "$*" >> calls
+    target=${!#}
+    signature=${target#*@}
+    signature=${signature/:/-}
     case "$1" in
-      sign) return "$STATUS" ;;
-      verify) return "$VERIFY" ;;
+      sign)
+        if [[ "$INTERRUPT" == true ]]; then return 1; fi
+        echo valid >> "$signature" ;;
+      verify) [[ $(cat "$signature") == valid && "$INVALID" != true ]] ;;
       *) return 1 ;;
     esac
 }
-""" + blocks("merge")[0]
+"""
+        self.output.unlink(missing_ok=True)
+        return self.execute(
+            stub + blocks("merge")[0],
+            WORKFLOW_REF="example/workflows/.github/workflows/common-image.yaml@" + "1" * 40,
+            **env,
+        )
 
-        def descriptors(arch: str) -> list[object]:
-            return [
-                {"digest": arch, "platform": {"os": "linux", "architecture": arch}},
-                {
-                    "digest": "proof-" + arch,
-                    "platform": {"os": "unknown"},
-                    "annotations": {
-                        "vnd.docker.reference.type": "attestation-manifest",
-                        "vnd.docker.reference.digest": arch,
-                    },
-                },
-            ]
-
-        x86, arm = descriptors("amd64"), descriptors("arm64")
-        workflow = "ostendorf-cloud/workflows/.github/workflows/common-image.yaml@" + "a" * 40
-        env = {
-            "WORKFLOW_REF": workflow,
-            "GITHUB_REPOSITORY": "example/server",
-            "GITHUB_REF": "refs/heads/main",
-            "VERIFY": "0",
-            "AMD": AMD,
-            "ARM": ARM,
-            "INDEX": INDEX,
-            "X86": json.dumps({"manifests": x86}),
-            "A64": json.dumps({"manifests": arm}),
-            "BOTH": json.dumps({"manifests": arm[::-1] + x86[::-1]}),
-        }
-        for arch in ("amd64", "arm64"):
-            (self.root / arch).mkdir()
-        (self.root / "amd64/digest").write_text(AMD, encoding="utf-8")
-        self.assertFalse(self.execute(join, **env))
-        for digest in ("bad", AMD, ARM + "\n"):
-            (self.root / "arm64/digest").write_text(digest, encoding="utf-8")
-            self.assertFalse(self.execute(join, **env))
-        (self.root / "arm64/digest").write_text(ARM, encoding="utf-8")
-        self.assertFalse(self.execute(join, **(env | {"A64": env["X86"]})))
-        self.assertFalse((self.root / "created").exists())
-        calls = self.root / "calls"
-        signed = self.root / "env"
-        for index, field, value in (
-            (2, "platform", {"os": "linux", "architecture": "amd64"}),
-            (3, "annotations", {}),
-        ):
-            manifests = json.loads(env["X86"])["manifests"] + json.loads(env["A64"])["manifests"]
-            manifests[index][field] = value
-            bad = json.dumps({"manifests": manifests})
-            with self.subTest(field=field):
-                self.assertFalse(self.execute(join, STATUS="0", **(env | {"BOTH": bad})))
-                self.assertFalse(calls.exists())
-                self.assertFalse(self.output.exists())
-                self.assertFalse(signed.exists())
-        self.assertFalse(self.execute(join, STATUS="1", **env))
-        sign = f"sign --yes {IMAGE}@{INDEX}"
-        self.assertEqual(calls.read_text().splitlines(), [sign])
-        calls.unlink()
-        self.assertFalse(self.execute(join, STATUS="0", **(env | {"VERIFY": "1"})))
+    def test_interrupted_sign_and_alias(self) -> None:
+        self.prepare()
+        self.assertFalse(self.merge(INTERRUPT="true", LATEST="true"))
+        self.assertFalse(self.output.exists())
+        version = self.root / "1.2.3"
+        digest = "sha256:" + hashlib.sha256(version.read_bytes()).hexdigest()
+        self.assertTrue(self.merge(LATEST="true", CURRENT="v2.0.0"), self.log)
+        alias = self.root / "latest"
+        self.assertFalse(alias.exists())
+        alias.write_text("stale")
+        for _ in range(2):
+            self.assertTrue(self.merge(LATEST="true"), self.log)
+            self.assertEqual(self.output.read_text().strip(), f"digest={digest}")
+            self.assertEqual(alias.read_bytes(), version.read_bytes())
+        self.assertEqual((self.root / "writes").read_text().splitlines(), ["1.2.3", "latest"])
+        self.assertEqual((self.root / digest.replace(":", "-")).read_text(), "valid\n")
         verify = (
             "verify --certificate-oidc-issuer https://token.actions.githubusercontent.com "
-            f"--certificate-identity https://github.com/{workflow} "
-            "--certificate-github-workflow-repository example/server "
-            f"--certificate-github-workflow-ref refs/heads/main {IMAGE}@{INDEX}"
+            "--certificate-identity https://github.com/example/workflows/.github/workflows/common-image.yaml@"
+            + "1"
+            * 40
+            + " --certificate-github-workflow-repository example/server "
+            f"--certificate-github-workflow-ref refs/heads/main {IMAGE}@{digest}"
         )
-        self.assertEqual(calls.read_text().splitlines(), [sign, verify])
-        calls.unlink()
-        self.assertFalse(signed.exists())
-        self.assertFalse(self.output.exists())
-        self.assertTrue(self.execute(join, STATUS="0", **env), self.log)
-        self.assertIn(f"{IMAGE}@{AMD} {IMAGE}@{ARM}", (self.root / "created").read_text())
-        self.assertEqual(calls.read_text().splitlines(), [sign, verify])
-        self.assertEqual(signed.read_text().strip(), f"SIGNED={INDEX}")
-        self.assertEqual(self.output.read_text().strip(), f"digest={INDEX}")
+        self.assertEqual(
+            (self.root / "calls").read_text().splitlines(),
+            [f"sign --yes {IMAGE}@{digest}"] * 2 + [verify] * 3,
+        )
 
-    def test_latest_ignores_old_retry(self) -> None:
-        script = 'gh() { echo "$CURRENT"; }\ndocker() { echo "$*"; }\n' + blocks("merge")[1]
-        self.assertTrue(self.execute(script, CURRENT="v2.0.0"), self.log)
-        self.assertEqual(self.log, "")
-        self.assertTrue(self.execute(script, CURRENT="v1.2.3", SIGNED=INDEX))
-        self.assertIn(f"--tag {IMAGE}:latest {IMAGE}@{INDEX}", self.log)
+    def test_join_after_partial_rerun(self) -> None:
+        self.prepare()
+        file = self.root / "arm64/digest"
+        good = file.read_text()
+        file.unlink()
+        self.assertFalse(self.merge())
+        for bad in (
+            "bad",
+            good + "\n",
+            (self.root / "amd64/digest").read_text(),
+            self.platform("amd64", "ef"),
+            self.platform("arm64", "ef", False),
+        ):
+            file.write_text(bad)
+            self.assertFalse(self.merge())
+        self.assertFalse((self.root / "writes").exists())
+        file.write_text(good)
+        self.assertTrue(self.merge(), self.log)
+        self.assertTrue(self.merge(TAGS="1.2.3 1.2.4", SINGLE="false"), self.log)
+        self.assertFalse(self.output.exists())
+        file.write_text(self.platform("arm64", "ef"))
+        self.assertFalse(self.merge(TAGS="1.2.5 1.2.3"))
+        self.assertEqual((self.root / "writes").read_text().splitlines(), ["1.2.3", "1.2.4"])
+
+    def test_registry_errors(self) -> None:
+        self.prepare()
+        self.assertFalse(self.merge(TAGS="1.2.3 1.2.4", FAIL="1.2.4"))
+        self.assertFalse((self.root / "writes").exists())
+        self.assertFalse(self.merge(RACE="1.2.3"))
+        self.assertFalse((self.root / "writes").exists())
+        self.assertFalse(self.merge(CORRUPT="true"))
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_signature_errors(self) -> None:
+        self.prepare()
+        self.assertFalse(self.merge(STATUS="503"))
+        digest = "sha256-" + hashlib.sha256((self.root / "1.2.3").read_bytes()).hexdigest()
+        self.assertFalse(self.merge(FAIL=digest))
+        self.assertFalse((self.root / "calls").exists())
+        self.assertFalse(self.merge(STATUS="200", REFERRERS="{}"))
+        self.assertFalse(self.merge(STATUS="200", REFERRERS='{"schemaVersion":2,"manifests":[{}]}'))
+        self.assertNotIn("sign --yes", (self.root / "calls").read_text())
+        self.assertFalse(self.merge(INVALID="true", LATEST="true"))
+        (self.root / digest).write_text("invalid")
+        self.assertFalse(self.merge(LATEST="true"))
+        self.assertEqual((self.root / "calls").read_text().count("sign --yes"), 1)
+        self.assertFalse(self.output.exists())
+        self.assertFalse((self.root / "latest").exists())
