@@ -14,6 +14,7 @@ from workflow_files import ROOT, jobs, rights, values
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 COMMON = WORKFLOWS / "common-image.yaml"
+PROMOTE = WORKFLOWS / "common-image-promote.yaml"
 BUILD = WORKFLOWS / "common-image-build.yaml"
 VALIDATE = WORKFLOWS / "image-validate.yaml"
 MATRIX = WORKFLOWS / "image-matrix.yaml"
@@ -65,7 +66,7 @@ class ImageContractTest(unittest.TestCase):
         workflow = jobs(COMMON)
         self.assertEqual(set(workflow), {"validate", "build", "publish", "merge"})
         self.assertIn("default: ''", text)
-        for path in (COMMON, BUILD, VALIDATE, MATRIX):
+        for path in (COMMON, BUILD, VALIDATE, MATRIX, PROMOTE):
             for name, job in jobs(path).items():
                 if values(job, "uses"):
                     continue
@@ -178,6 +179,43 @@ class ImageContractTest(unittest.TestCase):
             .replace("    if: needs.validate.outputs.publish == 'false'\n", "")
             .strip(),
         )
+
+    def test_external_pin(self) -> None:
+        pin = "1" * 40
+        caller_sha = "f" * 40
+        catalog = {
+            f"example/workflows/.github/workflows/{path.name}@{pin}": path
+            for path in (BUILD, COMMON, MATRIX, VALIDATE)
+        }
+        for entry in (BUILD, COMMON):
+            ref = f"example/workflows/.github/workflows/{entry.name}@{pin}"
+            for name, job in jobs(catalog[ref]).items():
+                if name == "merge":
+                    continue
+                (target,) = values(job, "uses")
+                self.assertTrue(target.startswith("./"))
+                resolved = f"{ref.split('/.github/')[0]}/{target[2:]}@{ref.split('@')[1]}"
+                if name == "validate":
+                    self.assertEqual(catalog[resolved], VALIDATE)
+                    self.assertIn("ref: ${{ inputs.ref }}", job)
+                else:
+                    self.assertEqual(catalog[resolved], MATRIX)
+                    self.assertIn("sha: ${{ needs.validate.outputs.sha }}", job)
+        checkout = jobs(MATRIX)["platform"].split("actions/checkout@", 1)[1].split("- uses:", 1)[0]
+        self.assertNotIn("repository:", checkout)
+        self.assertIn(f"ref: {caller_sha}", checkout.replace("${{ inputs.sha }}", caller_sha))
+
+    def test_promotion_contract(self) -> None:
+        text = PROMOTE.read_text(encoding="utf-8")
+        self.assertEqual(rights(text, ""), {"contents: read"})
+        self.assertEqual(jobs(PROMOTE).keys(), {"promote"})
+        job = jobs(PROMOTE)["promote"]
+        self.assertEqual(rights(job, "    "), {"contents: read", "packages: write"})
+        self.assertIn("WORKFLOW_REF: ${{ fromJSON(toJSON(job)).workflow_ref }}", job)
+        self.assertLess(job.index("Check release inputs"), job.index("docker/login-action"))
+        for part in ("cosign sign", "build-push-action", "id-token", "checkout@"):
+            self.assertNotIn(part, text)
+        self.assertEqual(text.count("imagetools create"), 1)
 
     def test_trial(self) -> None:
         trial = jobs(TRIAL)
@@ -461,9 +499,16 @@ gh() {
             (self.root / arch).mkdir()
             (self.root / arch / "digest").write_text(self.platform(arch, digits))
 
-    def merge(self, **env: str) -> bool:
-        stub = """
-gh() { echo "${CURRENT-v1.2.3}"; }
+    commands = """
+gh() {
+    if [[ "$API_FAIL" == true ]]; then return 1; fi
+    if [[ -n "$RELEASE" ]]; then
+        [[ "$*" == "api repos/example/server/releases/latest" ]] || return 1
+        echo "$RELEASE"
+    else
+        echo "${CURRENT-v1.2.3}"
+    fi
+}
 curl() {
     case "$*" in
       */token*) echo '{"token":"fixture"}' ;;
@@ -493,6 +538,7 @@ docker() {
         echo "$tag" >> writes
         if [[ "$tag" == latest ]]; then
           cat "${6#*@}" > latest
+          if [[ "$BAD_ALIAS" == true ]]; then echo >> latest; fi
         else
           jq -sj '.[0].manifests += .[1].manifests | .[0]' "${6#*@}" "${7#*@}" > "$tag"
           if [[ "$CORRUPT" == true ]]; then echo >> "$tag"; fi
@@ -511,18 +557,97 @@ cosign() {
         if [[ "$INTERRUPT" == true ]]; then return 1; fi
         echo "$SIGNED_INDEX" > "$signature"
         echo "$target" >> signed ;;
-      verify) [[ $(cat signed) == "$target" && "$INVALID" != true ]] ;;
+      verify)
+        if [[ -f policy ]]; then [[ "$*" == "$(cat policy)" ]] || return 1; fi
+        [[ $(cat signed) == "$target" && "$INVALID" != true ]] ;;
       *) return 1 ;;
     esac
 }
 """
+
+    def merge(self, **env: str) -> bool:
         self.output.unlink(missing_ok=True)
         return self.execute(
-            stub + blocks("merge")[0],
+            self.commands + blocks("merge")[0],
             SIGNED_INDEX=referrers(BUNDLE),
             WORKFLOW_REF="example/workflows/.github/workflows/common-image.yaml@" + "1" * 40,
             **env,
         )
+
+    def prepare_promotion(self) -> None:
+        self.prepare()
+        self.assertTrue(self.merge(), self.log)
+        self.digest = self.output.read_text().strip().removeprefix("digest=")
+        verify = (self.root / "calls").read_text().splitlines()[-1]
+        (self.root / "policy").write_text(verify)
+
+    def promote(self, **env: str) -> bool:
+        defaults = {
+            "OWNER": "Example",
+            "TAG": "v1.2.3",
+            "DIGEST": self.digest,
+            "WORKFLOW_REF": "example/workflows/.github/workflows/common-image-promote.yaml@"
+            + "1" * 40,
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REF_PROTECTED": "true",
+            "RELEASE": json.dumps({"tag_name": "v1.2.3", "draft": False, "prerelease": False}),
+        }
+        return self.execute(
+            self.commands + "\n".join(blocks("promote", PROMOTE)), **(defaults | env)
+        )
+
+    def test_promotion_retry(self) -> None:
+        self.prepare_promotion()
+        self.assertTrue(
+            self.promote(
+                RELEASE=json.dumps({"tag_name": "v2.0.0", "draft": False, "prerelease": False})
+            ),
+            self.log,
+        )
+        alias = self.root / "latest"
+        self.assertFalse(alias.exists())
+        alias.write_text("old")
+        self.assertFalse(self.promote(BAD_ALIAS="true"))
+        self.assertTrue(self.promote(GITHUB_EVENT_NAME="push"), self.log)
+        self.assertTrue(self.promote(), self.log)
+        self.assertEqual(alias.read_bytes(), (self.root / "1.2.3").read_bytes())
+        self.assertEqual(
+            (self.root / "writes").read_text().splitlines(), ["1.2.3", "latest", "latest"]
+        )
+        self.assertEqual(
+            (self.root / "signed").read_text().splitlines(), [f"{IMAGE}@{self.digest}"]
+        )
+
+    def test_promotion_requires_evidence(self) -> None:
+        self.prepare_promotion()
+        for key, value in (
+            ("OWNER", "other"),
+            ("TAG", "v1.2.3-rc.1"),
+            ("TAG", "v9.9.9"),
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_REF_PROTECTED", "false"),
+            ("GITHUB_REF", "refs/heads/Main"),
+            ("DIGEST", "sha256:" + "A" * 64),
+            ("DIGEST", "sha256:" + "0" * 64),
+            ("INVALID", "true"),
+            (
+                "WORKFLOW_REF",
+                "example/workflows/.github/workflows/common-image-promote.yaml@" + "2" * 40,
+            ),
+            ("WORKFLOW_REF", ""),
+            ("GITHUB_REPOSITORY", "example/other"),
+            ("FAIL", "latest"),
+            ("FAIL", "1.2.3"),
+            ("API_FAIL", "true"),
+            ("RELEASE", "{}"),
+            ("RELEASE", json.dumps({"tag_name": "v1.2.3", "draft": False, "prerelease": True})),
+        ):
+            with self.subTest(key=key, value=value):
+                self.assertFalse(self.promote(**{key: value}), self.log)
+                self.assertEqual((self.root / "writes").read_text().splitlines(), ["1.2.3"])
+                self.assertEqual(
+                    (self.root / "signed").read_text().splitlines(), [f"{IMAGE}@{self.digest}"]
+                )
 
     def test_interrupted_sign_and_alias(self) -> None:
         self.prepare()
