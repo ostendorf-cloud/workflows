@@ -124,6 +124,10 @@ The rule matches the file because Renovate gives every workflow of this reposito
 
 Use this caller in `.github/workflows/release.yaml` on protected `main`. Replace each `<commit>` with the same full 40-character commit of a release that includes `ref` and `vX.Y.Z` with its version. The v0.1.0 workflow lacks this input. Set up the release app as described above. Give the repository write access to both GHCR packages.
 
+Restrict creation of `v*` tags to the release app with a tag ruleset. Block updates and deletions in a separate ruleset with no bypass. Check existing tags and releases before enabling retries. Replace `release-app[bot]` below with the release app’s exact bot login.
+
+The caller checks that the app published the GitHub release for the exact tag. It resolves that protected tag to a commit in the history of the event SHA on `main`. Pass the checked SHA to the shared workflow for publication. Each caller must authorize its own source and version.
+
 A push publishes the tag that release-me created. For a manual retry, select `main` and enter the original tag, including the leading `v`. Both paths pass the same version to each Containerfile.
 
 ```yaml
@@ -172,16 +176,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      sha: ${{ steps.version.outputs.sha }}
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - id: version
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || needs.release.outputs.tag }}
         run: |
           [[ "$GITHUB_REF" == refs/heads/main ]]
           [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+){2}(-[a-zA-Z0-9.-]+)?$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
+            jq -e --arg tag "$TAG" '
+              .tag_name == $tag and .draft == false and .author.login == "release-app[bot]"'
+          object=$(git show-ref --verify --hash "refs/tags/$TAG")
+          sha=$(git rev-parse --verify "$object^{commit}")
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\nversion=%s\n' "$TAG" "${TAG#v}" >> "$GITHUB_OUTPUT"
 
   publish:
@@ -193,7 +210,7 @@ jobs:
       id-token: write
     uses: ostendorf-cloud/workflows/.github/workflows/common-image.yaml@<commit> # vX.Y.Z
     with:
-      ref: ${{ needs.source.outputs.tag }}
+      ref: ${{ needs.source.outputs.sha }}
       images: >-
         [{"name":"ghcr.io/ostendorf-cloud/example-api","context":".","file":"build/api/Containerfile",
           "args":"VERSION=${{ needs.source.outputs.version }}"},

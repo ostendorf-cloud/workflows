@@ -125,7 +125,7 @@ class ImageContractTest(unittest.TestCase):
         self.assertIn("github.ref_protected", trial["check-ref"])
         self.assertEqual(values(trial["publish"], "needs"), ["check-ref"])
         self.assertEqual(values(trial["publish"], "if"), [])
-        self.assertIn("ref: ${{ inputs.ref }}", trial["publish"])
+        self.assertIn("ref: ${{ needs.check-ref.outputs.sha }}", trial["publish"])
         self.assertIn("0.0.0-trial.${{ github.run_id }}", trial["publish"])
         self.assertTrue((ROOT / "tests/fixtures/image/Containerfile").is_file())
 
@@ -159,6 +159,70 @@ class ImageStepsTest(unittest.TestCase):
         self.log = result.stdout + result.stderr
         return result.returncode == 0
 
+    def test_publication_sources(self) -> None:
+        trial = blocks("check-ref", TRIAL)[-1]
+        example = (ROOT / "README.md").read_text(encoding="utf-8").split("## 📦 Image workflow")[1]
+        self.assertIn("ref: ${{ needs.source.outputs.sha }}", example)
+        release = textwrap.dedent(example.split("run: |", 1)[1].split("  publish:", 1)[0])
+        self.assertTrue(
+            self.execute(
+                """
+                git init -q
+                git config user.name test
+                git config user.email test@example.org
+                git commit -qm first --allow-empty
+                git tag -a v1.2.3 -m release
+                git commit -qm event --allow-empty
+                git commit -qm later --allow-empty
+                git tag v2.0.0
+                git rev-parse HEAD HEAD~1 HEAD~2
+                """
+            ),
+            self.log,
+        )
+        later, event, first = self.log.splitlines()[:3]
+        for source, expected in (
+            ("", event),
+            ("v1.2.3", first),
+            (first, first),
+            ("v2.0.0", ""),
+            (later, ""),
+            ("HEAD~2", ""),
+        ):
+            with self.subTest(source=source):
+                self.output.unlink(missing_ok=True)
+                self.assertEqual(
+                    self.execute(trial, SOURCE=source, GITHUB_SHA=event), bool(expected), self.log
+                )
+                if expected:
+                    self.assertEqual(self.output.read_text().strip(), f"sha={expected}")
+                else:
+                    self.assertFalse(self.output.exists())
+
+        for tag, draft, author, allowed in (
+            ("v1.2.3", False, "release-app[bot]", True),
+            ("v1.2.3", True, "release-app[bot]", False),
+            ("v1.2.3", False, "writer", False),
+            ("v2.0.0", False, "release-app[bot]", False),
+        ):
+            with self.subTest(tag=tag, draft=draft, author=author):
+                self.output.unlink(missing_ok=True)
+                data = {"tag_name": tag, "draft": draft, "author": {"login": author}}
+                self.assertEqual(
+                    self.execute(
+                        'gh() { echo "$DATA"; }\n' + release,
+                        TAG=tag,
+                        GITHUB_SHA=event,
+                        DATA=json.dumps(data),
+                    ),
+                    allowed,
+                    self.log,
+                )
+                if allowed:
+                    self.assertIn(f"sha={first}", self.output.read_text().splitlines())
+                else:
+                    self.assertFalse(self.output.exists())
+
     def test_protected_branch_case(self) -> None:
         for branch, allowed in (("Main", False), ("main", True)):
             ref = f"refs/heads/{branch}"
@@ -182,7 +246,10 @@ class ImageStepsTest(unittest.TestCase):
                 )
             with self.subTest(ref=ref, workflow=TRIAL):
                 self.assertEqual(
-                    self.execute(blocks("check-ref", TRIAL)[0], GITHUB_REF=ref), allowed
+                    self.execute(
+                        "git() { echo commit; }\n" + blocks("check-ref", TRIAL)[0], GITHUB_REF=ref
+                    ),
+                    allowed,
                 )
 
     def test_validation(self) -> None:
