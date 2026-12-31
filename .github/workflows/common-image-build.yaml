@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+name: common-image-build
+
+on:
+  workflow_call:
+    inputs:
+      images:
+        description: JSON array of GHCR images with name, context, file and optional args and provenance.
+        required: true
+        type: string
+      ref:
+        description: Exact release tag or full commit in the caller repository.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/image-validate.yaml
+    with:
+      images: ${{ inputs.images }}
+      ref: ${{ inputs.ref }}
+
+  build:
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/image-matrix.yaml
+    with:
+      images: ${{ needs.validate.outputs.images }}
+      sha: ${{ needs.validate.outputs.sha }}

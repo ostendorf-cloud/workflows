@@ -53,6 +53,11 @@ The optional `ref` input of `common-image.yaml` keeps the event SHA as its defau
 - changing the image fields or the defaults of `ref`, `tags` (an empty JSON array), `publish` or `latest` (both false), removing an input or requiring another one
 - requiring more than `contents: read`, plus `packages: write` for publication and `id-token: write` for the merge job
 
+Keep the 0.2.0 publication contract. The separate entry points let pull requests build and callers promote a signed version without changing the existing jobs, inputs, outputs or rights. These changes also break callers:
+
+- removing `images` or the optional `ref` from `common-image-build.yaml`, changing its event SHA default or requiring more than `contents: read` anywhere in the call chain
+- changing the required strings `image`, `tag` and `digest` of `common-image-promote.yaml` or requiring more than `contents: read` and `packages: write`
+
 A change from any of these lists is a breaking commit (`feat!:`) with a `BREAKING CHANGE:` footer.
 
 A new job in `common-checks.yaml` does not break a repository that passes a list in `checks`: the job is skipped until the list names it. The check starts to count when that repository adds the task, the map entry and the required name. A caller that leaves `checks` empty runs the new job at once, and the job fails without its task.
@@ -67,6 +72,8 @@ A pull request runs only `actionlint` and the tests for `common-scorecard.yaml`,
 
 The pull request runs a changed `common-codeql.yaml` on this repository through the local path, but only for `python` and `actions`. For a change to the Go path, open a draft pull request in a repository with Go that pins the commit of your branch, and close it afterwards. After the merge, look at the `codeql` run on `main`.
 
-For `common-image.yaml`, record the pull request trial link, both native builds and skipped publication. After merge, dispatch `image-trial.yaml` on protected `main`. Use only `ghcr.io/ostendorf-cloud/workflows-image-trial`. Cancel after the version appears and before signing. Confirm the index is unsigned. Rerun failed jobs with the original artifacts. Record both links, both platform digests, the unchanged index digest and one verified signature. Inspect both platforms with Buildx for SBOM and provenance.
+Link the `image-trial` pull request run for the reviewed commit. Record the successful `common-image-build.yaml` fixture jobs on amd64 (`ubuntu-latest`) and arm64 (`ubuntu-24.04-arm`), the contents read token and skipped dispatch publication. A startup failure or missing architecture fails the trial.
+
+After merge, dispatch `image-trial.yaml` on protected `main`. Use only `ghcr.io/ostendorf-cloud/workflows-image-trial`. Cancel after the version appears and before signing. Confirm the index is unsigned. Choose **Re-run failed jobs** while both original artifacts remain available. Record both links, both platform digests, the unchanged index digest and one verified signature. Inspect both platforms with Buildx for SBOM and provenance.
 
 Dispatch again on `main` with `ref` set to `v0.1.0`. Check the checkout SHA against the tag, the unused trial version against the run ID and confirm that `latest` stays unchanged. Test the README command with a trial caller pinned to the full commit and a recorded former caller signature. Record the observed identities and confirm that an unrelated identity fails. A local call alone cannot prove the pin. Hold the release until you have all the evidence.

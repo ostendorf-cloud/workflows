@@ -19,6 +19,7 @@ The check, release, Scorecard, CodeQL and image workflows that the repositories 
 - Every script is Python, standard library only, with a test in `tests/`.
 - Job names and inputs of `common-checks.yaml` are a public interface, and so are the job, secret, variable and outputs of `common-release.yaml`, the job and rights of `common-scorecard.yaml`, and the job, inputs and rights of `common-codeql.yaml`. Read "What breaks users" in `CONTRIBUTING.md` before changing them.
 - The public contract of `common-image.yaml` includes the jobs `validate`, `build`, `publish` and `merge`, their rights, `images`, optional `ref` (empty for the event SHA), `tags` (empty list), `publish` and `latest` (both false), and the output `digest`.
+- `common-image-build.yaml` takes `images` and optional `ref` with contents read throughout. Require both native trial jobs and skipped publication. `common-image-promote.yaml` takes `image`, `tag` and `digest` with contents read and packages write.
 - A new check is a task, a job in `.github/workflows/common-checks.yaml` and an entry in `.github/affected-checks.json`.
 - `check.yaml` includes `common-checks.yaml` by local path, so a pull request runs its own version.
 - No `CHANGELOG.md`: release-me writes it.

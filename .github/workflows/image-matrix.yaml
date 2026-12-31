@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: Apache-2.0
+name: image-matrix
+
+on:
+  workflow_call:
+    inputs:
+      images:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      publish:
+        type: boolean
+        default: false
+
+# Inherit the calling job's token so the same matrix can build with contents read.
+jobs:
+  platform:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(inputs.images) }}
+        arch: [amd64, arm64]
+        include:
+          - { arch: amd64, platform: linux/amd64, runner: ubuntu-latest }
+          - { arch: arm64, platform: linux/arm64, runner: ubuntu-24.04-arm }
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: ${{ inputs.publish }}
+    steps:
+      - name: Check publication
+        if: inputs.publish
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true ]]
+          [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: inputs.publish
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: image
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.file }}
+          build-args: ${{ matrix.image.args }}
+          platforms: ${{ matrix.platform }}
+          sbom: generator=docker/buildkit-syft-scanner:1.9.0@sha256:e930c2697be77cb7271d316ecfa78768b5eac73de3b16018ed38eb0ea0b5a7cb
+          provenance: mode=${{ matrix.image.provenance || 'max' }}
+          push: false
+          outputs: >-
+            ${{ inputs.publish &&
+              format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', matrix.image.name) || '' }}
+      - name: Save digest
+        if: inputs.publish
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s' "$DIGEST" > "$RUNNER_TEMP/digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.publish
+        with:
+          name: image-${{ github.run_id }}-${{ matrix.image.id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest
+          if-no-files-found: error
+          overwrite: true

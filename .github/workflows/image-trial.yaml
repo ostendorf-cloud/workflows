@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build:
     if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/common-image.yaml
+    uses: ./.github/workflows/common-image-build.yaml
     with:
       images: &images >-
         [{"name":"ghcr.io/ostendorf-cloud/workflows-image-trial","context":"tests/fixtures/image","file":"tests/fixtures/image/Containerfile"}]
