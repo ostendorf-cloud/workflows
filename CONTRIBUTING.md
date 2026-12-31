@@ -47,6 +47,12 @@ Other repositories include `common-codeql.yaml` too. These changes break them:
 - a new right
 - renaming the job `analyze`, or the including file `codeql.yaml`: GitHub stores the results under both, so old results stay behind
 
+Other repositories include `common-image.yaml` too. These changes break them:
+
+- removing or renaming `validate`, `build`, `publish`, `merge`, the required `images` input, or the single-image `digest` output
+- changing the image fields or the defaults of `tags` (an empty JSON array), `publish` or `latest` (both false), removing an input or requiring another one
+- requiring more than `contents: read`, plus `packages: write` for publication and `id-token: write` for the merge job
+
 A change from any of these lists is a breaking commit (`feat!:`) with a `BREAKING CHANGE:` footer.
 
 A new job in `common-checks.yaml` does not break a repository that passes a list in `checks`: the job is skipped until the list names it. The check starts to count when that repository adds the task, the map entry and the required name. A caller that leaves `checks` empty runs the new job at once, and the job fails without its task.
@@ -60,3 +66,5 @@ The checks of a pull request do not run the release job. A label that you add to
 A pull request runs only `actionlint` and the tests for `common-scorecard.yaml`, because Scorecard publishes results only from the default branch. After the merge, look at the `scorecard` run on `main` before you merge the release pull request.
 
 The pull request runs a changed `common-codeql.yaml` on this repository through the local path, but only for `python` and `actions`. For a change to the Go path, open a draft pull request in a repository with Go that pins the commit of your branch, and close it afterwards. After the merge, look at the `codeql` run on `main`.
+
+For `common-image.yaml`, check both native runners in the pull request and confirm that publication was skipped. Before approving the first release, dispatch `image-trial.yaml` on protected `main`. Record the run link, runner architectures, index digest, Buildx inspection of both platforms with their SBOM and provenance, and Cosign verification with the observed identity and source. Rerun the same run. Record the second link and confirm that the existing version stops the builds and leaves the digest and signature count unchanged. Hold the release until you have this evidence.

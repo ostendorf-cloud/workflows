@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+name: image-trial
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('image-pr-{0}', github.event.number) || 'image-trial' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/common-image.yaml
+    with:
+      images: &images >-
+        [{"name":"ghcr.io/ostendorf-cloud/workflows-image-trial","context":"tests/fixtures/image","file":"tests/fixtures/image/Containerfile"}]
+
+  check-ref:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+
+  publish:
+    needs: check-ref
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/common-image.yaml
+    with:
+      images: *images
+      tags: '["0.0.0-trial.${{ github.run_id }}"]'
+      publish: true

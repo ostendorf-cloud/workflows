@@ -7,7 +7,7 @@
   </picture>
 </h1>
 
-**The CI checks, the release job, the Scorecard job and the CodeQL job that the repositories of ostendorf-cloud share, in four workflows**
+**Five workflows share CI checks, release creation, Scorecard, CodeQL and native image builds across ostendorf-cloud repositories.**
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-00656e?style=flat-square&labelColor=24292f)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/ostendorf-cloud/workflows/check.yaml?label=CI&style=flat-square&labelColor=24292f)](https://github.com/ostendorf-cloud/workflows/actions/workflows/check.yaml)
@@ -104,19 +104,7 @@ jobs:
 
 The GitHub App is installed on the repository with write access to contents, pull requests and issues. Set the variable and the secret on the organization, or on the repository to override the organization. Without the variable GitHub skips the job. GitHub names the check `release / release`.
 
-Publish jobs stay in your `release.yaml`. Add them below the job `release`:
-
-```yaml
-  publish:
-    needs: release
-    if: needs.release.outputs.released == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - run: echo "Publish $TAG"
-        env:
-          TAG: ${{ needs.release.outputs.tag }}
-```
+Add publish jobs below `release`. The [image example](#-image-workflow) uses both outputs.
 
 Add this rule to `packageRules` in your `renovate.json`, so that an update of the release workflow waits for a person:
 
@@ -131,6 +119,87 @@ Add this rule to `packageRules` in your `renovate.json`, so that an update of th
 ```
 
 The rule matches the file because Renovate gives every workflow of this repository the same package name.
+
+## 📦 Image workflow
+
+Use this caller in `.github/workflows/release.yaml` for a repository with protected `main`. Replace `<commit>` with the full commit of a release and `vX.Y.Z` with its version. Set up the release app as described above. Give the repository write access to its GHCR package. GitHub supplies the run token for registry access and the identity token for keyless signing.
+
+```yaml
+name: release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('image-pr-{0}', github.event.number) || 'release' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request'
+    uses: ostendorf-cloud/workflows/.github/workflows/common-image.yaml@<commit> # vX.Y.Z
+    with:
+      images: >-
+        [{"name":"ghcr.io/ostendorf-cloud/calbridge-api","context":".",
+          "file":"build/api/Containerfile","provenance":"min","args":"REVISION=${{ github.sha }}"}]
+
+  release:
+    if: github.event_name == 'push' || github.event.action == 'labeled' || github.event.action == 'unlabeled'
+    uses: ostendorf-cloud/workflows/.github/workflows/common-release.yaml@<commit> # vX.Y.Z
+    secrets:
+      GH_APP_RELEASE_PRIVATE_KEY: ${{ secrets.GH_APP_RELEASE_PRIVATE_KEY }}
+
+  publish:
+    needs: release
+    if: github.event_name == 'push' && needs.release.outputs.released == 'true'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ostendorf-cloud/workflows/.github/workflows/common-image.yaml@<commit> # vX.Y.Z
+    with:
+      images: >-
+        [{"name":"ghcr.io/ostendorf-cloud/calbridge-api","context":".",
+          "file":"build/api/Containerfile","provenance":"min",
+          "args":"VERSION=${{ needs.release.outputs.tag }}\nREVISION=${{ github.sha }}"}]
+      tags: '[${{ toJSON(needs.release.outputs.tag) }}]'
+      publish: true
+      latest: ${{ !contains(needs.release.outputs.tag, '-') }}
+```
+
+The example passes the full release tag to `VERSION`. Before switching Calbridge, strip the leading `v` from that build argument in the caller to keep `1.2.3` in the binary and OCI label for tag `v1.2.3`.
+
+Use one fixed concurrency group for every workflow that writes the same tags. Keep cancellation off. The registry check and the tag write are separate operations.
+
+- `images` takes a nonempty JSON array. Give each image a unique lowercase `ghcr.io/owner/package` name under the caller’s owner. Set `context` and `file` relative to the checkout. Use `.` for the whole repository. Put one build argument per line in `args`, for example `"args":"VERSION=1.2.3\nREVISION=abc123"`. Keep secrets out of arguments. Each runner starts with a fresh checkout. Files prepared in a different job do not carry over.
+- Every build requests an SBOM. Calbridge uses `min` provenance. Cashflut, Static Server and the Audio Router sites use the default `max` and version tags only.
+- `publish` defaults to false. Only a push or manual dispatch on protected `main` can publish. Release events and all other events run the read-only build even if you set `publish: true`.
+- `tags` defaults to `[]`. Publication requires versions such as `["v1.2.3"]`. The registry tag drops the leading `v`. The workflow checks each version before building and again before merging. An existing version or a registry error stops the job.
+- `latest` defaults to false. Calbridge requests it for a single stable version. After verifying the new signature, the workflow moves it only if GitHub still lists that version as the latest release.
+- Wait for the calling job with `needs`. Its `digest` output holds the signed index digest only for a single published image. For Static Server, publish the base alone first. Pass `BASE=ghcr.io/ostendorf-cloud/static-server@${{ needs.base.outputs.digest }}` in the site images’ `args`.
+
+### Retry a build
+
+Choose **Re-run failed jobs**. Each platform uploads its own digest. The retry replaces only the retried platform’s file in that run. The merge needs both files. If a version already exists, the workflow stops even if signing failed. Inspect the published digest before deciding how to recover. The workflow never repairs signatures or aliases.
+
+### Change the signing identity
+
+An exact check for the caller’s workflow rejects the shared signature. Before switching, test the pinned workflow on a trial package. Check the actual certificate identity against `https://github.com/ostendorf-cloud/workflows/.github/workflows/common-image.yaml@<called-ref>`. Repeat the test whenever the pin changes.
+
+Publish verification commands for both old and new digests before the first publication. Keep the previous identity for old digests. For new digests use the observed identity and constrain the initiating repository and ref. Update automated verifiers before switching. Keep chart verification separate.
+
+```sh
+cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "$IDENTITY" \
+  --certificate-github-workflow-repository "$CALLER" \
+  --certificate-github-workflow-ref "$REF" "$IMAGE@$DIGEST"
+```
 
 ## 📊 Scorecard workflow
 

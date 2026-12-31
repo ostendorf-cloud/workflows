@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+FROM scratch
+ARG TARGETARCH
+LABEL org.opencontainers.image.source="https://github.com/ostendorf-cloud/workflows" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.title="Native build trial for $TARGETARCH"
+COPY Containerfile /fixture
+USER 65532:65532
