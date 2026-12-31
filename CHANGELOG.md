@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.3.0](https://github.com/ostendorf-cloud/workflows/compare/v0.2.0...v0.3.0) (2026-12-31)
+
+### Features
+
+- build pull request images with a read-only token ([#13](https://github.com/ostendorf-cloud/workflows/pull/13))
+
 ## [v0.2.0](https://github.com/ostendorf-cloud/workflows/compare/v0.1.0...v0.2.0) (2026-12-31)
 
 ### Features
