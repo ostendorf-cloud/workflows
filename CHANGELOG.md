@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.2.0](https://github.com/ostendorf-cloud/workflows/compare/v0.1.0...v0.2.0) (2026-12-31)
+
+### Features
+
+- resume matching image releases from a tag or commit ([#11](https://github.com/ostendorf-cloud/workflows/pull/11))
+
 ## v0.1.0 (2026-12-31)
 
 ### Features
