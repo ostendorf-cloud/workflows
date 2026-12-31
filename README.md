@@ -173,13 +173,15 @@ jobs:
       latest: ${{ !contains(needs.release.outputs.tag, '-') }}
 ```
 
+The example passes the full release tag to `VERSION`. Before switching Calbridge, strip the leading `v` from that build argument in the caller to keep `1.2.3` in the binary and OCI label for tag `v1.2.3`.
+
 Use one fixed concurrency group for every workflow that writes the same tags. Keep cancellation off. The registry check and the tag write are separate operations.
 
 - `images` takes a nonempty JSON array. Give each image a unique lowercase `ghcr.io/owner/package` name under the caller’s owner. Set `context` and `file` relative to the checkout. Use `.` for the whole repository. Put one build argument per line in `args`, for example `"args":"VERSION=1.2.3\nREVISION=abc123"`. Keep secrets out of arguments. Each runner starts with a fresh checkout. Files prepared in a different job do not carry over.
 - Every build requests an SBOM. Calbridge uses `min` provenance. Cashflut, Static Server and the Audio Router sites use the default `max` and version tags only.
 - `publish` defaults to false. Only a push or manual dispatch on protected `main`, or a published release on a `v` tag, can publish. Other events run the read-only matrix even if you request publication.
 - `tags` defaults to `[]`. Publication requires versions such as `["v1.2.3"]`. The registry tag drops the leading `v`. The workflow checks each version before building and again before merging. An existing version or a registry error stops the job.
-- `latest` defaults to false. Calbridge requests it for a single stable version. After signing, the workflow moves it only if GitHub still lists that version as the latest release.
+- `latest` defaults to false. Calbridge requests it for a single stable version. After verifying the new signature, the workflow moves it only if GitHub still lists that version as the latest release.
 - Wait for the calling job with `needs`. Its `digest` output holds the signed index digest only for a single published image. For Static Server, publish the base alone first. Pass `BASE=ghcr.io/ostendorf-cloud/static-server@${{ needs.base.outputs.digest }}` in the site images’ `args`.
 
 ### Retry a build

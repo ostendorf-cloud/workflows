@@ -62,6 +62,8 @@ class ImageContractTest(unittest.TestCase):
         self.assertEqual(rights(workflow["merge"], "    "), write | {"id-token: write"})
         self.assertEqual(values(workflow["merge"], "needs"), ["[validate, publish]"])
         self.assertIn("- *absent", workflow["merge"])
+        self.assertIn("WORKFLOW_REF: ${{ fromJSON(toJSON(job)).workflow_ref }}", workflow["merge"])
+        self.assertIn("if: inputs.latest", workflow["merge"])
 
     def test_native_builds_and_retry(self) -> None:
         workflow = jobs(COMMON)
@@ -173,7 +175,14 @@ docker() {
       inspect:*) echo "$INDEX" ;;
     esac
 }
-cosign() { echo "$*" > signed; return "$STATUS"; }
+cosign() {
+    echo "$*" >> calls
+    case "$1" in
+      sign) return "$STATUS" ;;
+      verify) return "$VERIFY" ;;
+      *) return 1 ;;
+    esac
+}
 """ + blocks("merge")[0]
 
         def descriptors(arch: str) -> list[object]:
@@ -190,13 +199,18 @@ cosign() { echo "$*" > signed; return "$STATUS"; }
             ]
 
         x86, arm = descriptors("amd64"), descriptors("arm64")
+        workflow = "ostendorf-cloud/workflows/.github/workflows/common-image.yaml@" + "a" * 40
         env = {
+            "WORKFLOW_REF": workflow,
+            "GITHUB_REPOSITORY": "example/server",
+            "GITHUB_REF": "refs/heads/main",
+            "VERIFY": "0",
             "AMD": AMD,
             "ARM": ARM,
             "INDEX": INDEX,
             "X86": json.dumps({"manifests": x86}),
             "A64": json.dumps({"manifests": arm}),
-            "BOTH": json.dumps({"manifests": x86 + arm}),
+            "BOTH": json.dumps({"manifests": arm[::-1] + x86[::-1]}),
         }
         for arch in ("amd64", "arm64"):
             (self.root / arch).mkdir()
@@ -208,11 +222,39 @@ cosign() { echo "$*" > signed; return "$STATUS"; }
         (self.root / "arm64/digest").write_text(ARM, encoding="utf-8")
         self.assertFalse(self.execute(join, **(env | {"A64": env["X86"]})))
         self.assertFalse((self.root / "created").exists())
+        calls = self.root / "calls"
+        signed = self.root / "env"
+        for index, field, value in (
+            (2, "platform", {"os": "linux", "architecture": "amd64"}),
+            (3, "annotations", {}),
+        ):
+            manifests = json.loads(env["X86"])["manifests"] + json.loads(env["A64"])["manifests"]
+            manifests[index][field] = value
+            bad = json.dumps({"manifests": manifests})
+            with self.subTest(field=field):
+                self.assertFalse(self.execute(join, STATUS="0", **(env | {"BOTH": bad})))
+                self.assertFalse(calls.exists())
+                self.assertFalse(self.output.exists())
+                self.assertFalse(signed.exists())
         self.assertFalse(self.execute(join, STATUS="1", **env))
+        sign = f"sign --yes {IMAGE}@{INDEX}"
+        self.assertEqual(calls.read_text().splitlines(), [sign])
+        calls.unlink()
+        self.assertFalse(self.execute(join, STATUS="0", **(env | {"VERIFY": "1"})))
+        verify = (
+            "verify --certificate-oidc-issuer https://token.actions.githubusercontent.com "
+            f"--certificate-identity https://github.com/{workflow} "
+            "--certificate-github-workflow-repository example/server "
+            f"--certificate-github-workflow-ref refs/heads/main {IMAGE}@{INDEX}"
+        )
+        self.assertEqual(calls.read_text().splitlines(), [sign, verify])
+        calls.unlink()
+        self.assertFalse(signed.exists())
         self.assertFalse(self.output.exists())
         self.assertTrue(self.execute(join, STATUS="0", **env), self.log)
         self.assertIn(f"{IMAGE}@{AMD} {IMAGE}@{ARM}", (self.root / "created").read_text())
-        self.assertEqual((self.root / "signed").read_text().strip(), f"sign --yes {IMAGE}@{INDEX}")
+        self.assertEqual(calls.read_text().splitlines(), [sign, verify])
+        self.assertEqual(signed.read_text().strip(), f"SIGNED={INDEX}")
         self.assertEqual(self.output.read_text().strip(), f"digest={INDEX}")
 
     def test_latest_ignores_old_retry(self) -> None:

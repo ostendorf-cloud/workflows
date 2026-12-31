@@ -197,6 +197,7 @@ jobs:
       - id: index
         shell: bash
         env:
+          WORKFLOW_REF: ${{ fromJSON(toJSON(job)).workflow_ref }}
           SINGLE: ${{ fromJSON(needs.validate.outputs.images)[1] == null }}
         run: |
           for arch in amd64 arm64; do
@@ -219,9 +220,13 @@ jobs:
           digest=$(docker buildx imagetools inspect "$IMAGE:${TAGS%% *}" --format '{{.Manifest.Digest}}')
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           docker buildx imagetools inspect "$IMAGE@$digest" --raw | jq -e -s '
-            ([.[0,1].manifests[].digest] | sort) == ([.[2].manifests[].digest] | sort)
+            ([.[0,1].manifests[]] | sort) == (.[2].manifests | sort)
           ' amd64.json arm64.json -
           cosign sign --yes "$IMAGE@$digest"
+          cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/$WORKFLOW_REF" \
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" \
+            --certificate-github-workflow-ref "$GITHUB_REF" "$IMAGE@$digest"
           echo "SIGNED=$digest" >> "$GITHUB_ENV"
           if [[ "$SINGLE" == true ]]; then echo "digest=$digest" >> "$GITHUB_OUTPUT"; fi
       - name: Move latest only for the current stable release
