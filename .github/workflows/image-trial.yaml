@@ -20,8 +20,17 @@ jobs:
       images: &images >-
         [{"name":"ghcr.io/ostendorf-cloud/workflows-image-trial","context":"tests/fixtures/image","file":"tests/fixtures/image/Containerfile"}]
 
-  publish:
+  check-ref:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+
+  publish:
+    needs: check-ref
     permissions:
       contents: read
       packages: write

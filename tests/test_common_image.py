@@ -19,11 +19,11 @@ SOURCE = {"name": IMAGE, "context": ".", "file": "build/Containerfile"}
 AMD, ARM, INDEX = ("sha256:" + digit * 64 for digit in "abc")
 
 
-def blocks(job: str) -> list[str]:
+def blocks(job: str, workflow: Path = COMMON) -> list[str]:
     return [
         textwrap.dedent(body)
         for body in re.findall(
-            r"^        run: \|\n((?:          .*\n)+)", jobs(COMMON)[job] + "\n", re.M
+            r"^        run: \|\n((?:          .*\n)+)", jobs(workflow)[job] + "\n", re.M
         )
     ]
 
@@ -92,12 +92,15 @@ class ImageContractTest(unittest.TestCase):
 
     def test_trial(self) -> None:
         trial = jobs(TRIAL)
-        for job in trial.values():
+        for job in (trial["build"], trial["publish"]):
             self.assertEqual(values(job, "uses"), ["./.github/workflows/common-image.yaml"])
             self.assertNotIn("latest:", job)
         self.assertNotIn("write", trial["build"])
-        self.assertIn("workflow_dispatch", trial["publish"])
-        self.assertIn("refs/heads/main", trial["publish"])
+        self.assertNotIn("write", trial["check-ref"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", trial["check-ref"])
+        self.assertIn("github.ref_protected", trial["check-ref"])
+        self.assertEqual(values(trial["publish"], "needs"), ["check-ref"])
+        self.assertEqual(values(trial["publish"], "if"), [])
         self.assertIn("0.0.0-trial.${{ github.run_id }}", trial["publish"])
         self.assertTrue((ROOT / "tests/fixtures/image/Containerfile").is_file())
 
@@ -128,10 +131,37 @@ class ImageStepsTest(unittest.TestCase):
         self.log = result.stdout + result.stderr
         return result.returncode == 0
 
+    def test_protected_branch_case(self) -> None:
+        for branch, allowed in (("Main", False), ("main", True)):
+            ref = f"refs/heads/{branch}"
+            with self.subTest(ref=ref, workflow=COMMON):
+                self.output.unlink(missing_ok=True)
+                self.assertTrue(
+                    self.execute(
+                        blocks("validate")[0],
+                        GITHUB_REF=ref,
+                        OWNER="example",
+                        IMAGES=json.dumps([SOURCE]),
+                        TAGS='["1.2.3"]',
+                        PUBLISH="true",
+                        LATEST="false",
+                    ),
+                    self.log,
+                )
+                self.assertIn(
+                    f"publish={str(allowed).lower()}",
+                    self.output.read_text(encoding="utf-8").splitlines(),
+                )
+            with self.subTest(ref=ref, workflow=TRIAL):
+                self.assertEqual(
+                    self.execute(blocks("check-ref", TRIAL)[0], GITHUB_REF=ref), allowed
+                )
+
     def test_validation(self) -> None:
         def valid(images: list[dict[str, str]], tags: list[str], latest: str = "false") -> bool:
             return self.execute(
                 blocks("validate")[0],
+                GITHUB_REF="refs/heads/main",
                 OWNER="example",
                 IMAGES=json.dumps(images),
                 TAGS=json.dumps(tags),
