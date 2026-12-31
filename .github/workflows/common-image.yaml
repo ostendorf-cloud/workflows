@@ -38,26 +38,15 @@ jobs:
       - id: inputs
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_PROTECTED: ${{ github.ref_protected }}
           IMAGES: ${{ inputs.images }}
           TAGS: ${{ inputs.tags }}
           OWNER: ${{ github.repository_owner }}
           LATEST: ${{ inputs.latest }}
           PUBLISH: >-
-            ${{ inputs.publish && (
-              ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-                github.ref == 'refs/heads/main' && github.ref_protected) ||
-              (github.event_name == 'release' && github.event.action == 'published' &&
-                startsWith(github.ref, 'refs/tags/v'))) }}
+            ${{ inputs.publish &&
+              (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+              github.ref == 'refs/heads/main' && github.ref_protected }}
         run: |
-          if [[ "$PUBLISH" == true && "$GITHUB_EVENT_NAME" == release ]]; then
-            [[ "$TAG_PROTECTED" == true ]] || { echo "::error::Protect the release tag before publishing."; exit 1; }
-            repo="repos/$GITHUB_REPOSITORY"
-            main=$(gh api "$repo/branches/main" | jq -er 'select(.protected == true) | .commit.sha')
-            base=$(gh api "$repo/compare/$GITHUB_SHA...$main" | jq -er '.merge_base_commit.sha')
-            [[ "$base" == "$GITHUB_SHA" ]] || { echo "::error::Release commit must be in main history."; exit 1; }
-          fi
           images=$(jq -cen --argjson list "$IMAGES" '
             def path: test("^(\\./)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*\\z");
             $list | select(type == "array" and length > 0 and length <= 128)

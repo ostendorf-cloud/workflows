@@ -44,16 +44,13 @@ class ImageContractTest(unittest.TestCase):
                 self.assertRegex(action, r"@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
             for script in blocks(name):
                 self.assertNotIn("${{", script)
-        gate = workflow["validate"]
-        for condition in (
-            "inputs.publish &&",
-            "github.ref_protected",
-            "refs/heads/main",
-            "github.event.action == 'published'",
-            "refs/tags/v",
-        ):
-            self.assertIn(condition, gate)
-        self.assertNotIn("pull_request", gate)
+        gate = workflow["validate"].split("PUBLISH: >-", 1)[1].split("run:", 1)[0]
+        self.assertEqual(
+            " ".join(gate.split()),
+            "${{ inputs.publish && (github.event_name == 'push' || "
+            "github.event_name == 'workflow_dispatch') && "
+            "github.ref == 'refs/heads/main' && github.ref_protected }}",
+        )
         for name in ("validate", "build"):
             self.assertNotIn("permissions:", workflow[name])
             self.assertNotIn("login-action", workflow[name])
@@ -130,42 +127,6 @@ class ImageStepsTest(unittest.TestCase):
         )
         self.log = result.stdout + result.stderr
         return result.returncode == 0
-
-    def test_release_source(self) -> None:
-        gate = jobs(COMMON)["validate"]
-        self.assertIn("TAG_PROTECTED: ${{ github.ref_protected }}", gate)
-        script = """
-            gh() {
-              case "$2" in
-                repos/example/server/branches/main) echo "$BRANCH" ;;
-                repos/example/server/compare/abc...def) echo "$COMPARISON" ;;
-                *) return 1 ;;
-              esac
-            }
-        """ + blocks("validate")[0]
-        for tag, main, base, allowed in (
-            ("false", True, "abc", False),
-            ("true", False, "abc", False),
-            ("true", True, "other", False),
-            ("true", True, "abc", True),
-        ):
-            with self.subTest(tag=tag, main=main, base=base):
-                self.output.unlink(missing_ok=True)
-                result = self.execute(
-                    script,
-                    GITHUB_EVENT_NAME="release",
-                    GITHUB_REPOSITORY="example/server",
-                    GITHUB_SHA="abc",
-                    TAG_PROTECTED=tag,
-                    BRANCH=json.dumps({"protected": main, "commit": {"sha": "def"}}),
-                    COMPARISON=json.dumps({"merge_base_commit": {"sha": base}}),
-                    OWNER="example",
-                    IMAGES=json.dumps([SOURCE]),
-                    TAGS='["v1.2.3"]',
-                    PUBLISH="true",
-                )
-                self.assertEqual(result, allowed, self.log)
-                self.assertEqual(self.output.exists(), allowed)
 
     def test_validation(self) -> None:
         def valid(images: list[dict[str, str]], tags: list[str], latest: str = "false") -> bool:
