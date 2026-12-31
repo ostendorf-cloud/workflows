@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Contract and failure cases for common-image.yaml."""
+"""Contract and failure cases for the image workflows."""
 
 import hashlib
 import json
@@ -14,6 +14,9 @@ from workflow_files import ROOT, jobs, rights, values
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 COMMON = WORKFLOWS / "common-image.yaml"
+BUILD = WORKFLOWS / "common-image-build.yaml"
+VALIDATE = WORKFLOWS / "image-validate.yaml"
+MATRIX = WORKFLOWS / "image-matrix.yaml"
 TRIAL = WORKFLOWS / "image-trial.yaml"
 IMAGE = "ghcr.io/example/server"
 SOURCE = {"name": IMAGE, "context": ".", "file": "build/Containerfile"}
@@ -61,13 +64,17 @@ class ImageContractTest(unittest.TestCase):
         self.assertIn("default: '[]'", text)
         workflow = jobs(COMMON)
         self.assertEqual(set(workflow), {"validate", "build", "publish", "merge"})
-        for name, job in workflow.items():
-            self.assertEqual(len(values(job, "timeout-minutes")), 1)
-            for action in re.findall(r"^ + - uses: (.*)$", job, re.M):
-                self.assertRegex(action, r"@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
-            for script in blocks(name):
-                self.assertNotIn("${{", script)
-        gate = workflow["validate"].split("PUBLISH: >-", 1)[1].split("run:", 1)[0]
+        self.assertIn("default: ''", text)
+        for path in (COMMON, BUILD, VALIDATE, MATRIX):
+            for name, job in jobs(path).items():
+                if values(job, "uses"):
+                    continue
+                self.assertEqual(len(values(job, "timeout-minutes")), 1)
+                for action in re.findall(r"^ + - uses: (.*)$", job, re.M):
+                    self.assertRegex(action, r"@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+                for script in blocks(name, path):
+                    self.assertNotIn("${{", script)
+        gate = jobs(VALIDATE)["validate"].split("PUBLISH: >-", 1)[1].split("run:", 1)[0]
         self.assertEqual(
             " ".join(gate.split()),
             "${{ inputs.publish && (github.event_name == 'push' || "
@@ -75,7 +82,7 @@ class ImageContractTest(unittest.TestCase):
             "github.ref == 'refs/heads/main' && github.ref_protected }}",
         )
         for name in ("validate", "build"):
-            self.assertNotIn("permissions:", workflow[name])
+            self.assertEqual(rights(workflow[name], "    "), {"contents: read"})
             self.assertNotIn("login-action", workflow[name])
         write = {"contents: read", "packages: write"}
         self.assertEqual(rights(workflow["publish"], "    "), write)
@@ -90,34 +97,93 @@ class ImageContractTest(unittest.TestCase):
         for name, publish in (("build", "false"), ("publish", "true")):
             job = workflow[name]
             self.assertEqual(values(job, "if"), [f"needs.validate.outputs.publish == '{publish}'"])
-            for part in (
-                "fail-fast: false",
-                "arch: [amd64, arm64]",
-                "runs-on: ${{ matrix.runner }}",
-                "arch: amd64, platform: linux/amd64, runner: ubuntu-latest",
-                "arch: arm64, platform: linux/arm64, runner: ubuntu-24.04-arm",
-                "persist-credentials: false",
-                "sbom: generator=",
-                "provenance || 'max'",
-                "build-args: ${{ matrix.image.args }}",
-                "platforms: ${{ matrix.platform }}",
-            ):
-                self.assertIn(part, job)
-        self.assertIn("push: false", workflow["build"])
-        for job in ("build", "publish"):
-            self.assertIn("ref: ${{ needs.validate.outputs.sha }}", workflow[job])
-        self.assertIn("push-by-digest=true,name-canonical=true,push=true", workflow["publish"])
-        self.assertNotIn("run_attempt", COMMON.read_text(encoding="utf-8"))
-        self.assertIn("overwrite: true", workflow["publish"])
+            self.assertIn("sha: ${{ needs.validate.outputs.sha }}", job)
+            self.assertEqual(values(job, "uses"), ["./.github/workflows/image-matrix.yaml"])
+            self.assertEqual("publish: true" in job, name == "publish")
+        self.assertEqual(
+            jobs(COMMON)["validate"].split("      tags:")[0].strip(),
+            jobs(BUILD)["validate"].strip(),
+        )
+        self.assertEqual(
+            values(workflow["validate"], "uses"), ["./.github/workflows/image-validate.yaml"]
+        )
+        job = jobs(MATRIX)["platform"]
+        for part in (
+            "image: ${{ fromJSON(inputs.images) }}",
+            "ref: ${{ inputs.sha }}",
+            "context: ${{ matrix.image.context }}",
+            "file: ${{ matrix.image.file }}",
+            "fail-fast: false",
+            "arch: [amd64, arm64]",
+            "runs-on: ${{ matrix.runner }}",
+            "arch: amd64, platform: linux/amd64, runner: ubuntu-latest",
+            "arch: arm64, platform: linux/arm64, runner: ubuntu-24.04-arm",
+            "persist-credentials: false",
+            "sbom: generator=",
+            "provenance || 'max'",
+            "build-args: ${{ matrix.image.args }}",
+            "platforms: ${{ matrix.platform }}",
+        ):
+            self.assertIn(part, job)
+        self.assertIn("push: false", job)
+        self.assertIn("DOCKER_BUILD_RECORD_UPLOAD: ${{ inputs.publish }}", job)
+        self.assertIn(
+            "${{ inputs.publish && format('type=image,name={0},"
+            "push-by-digest=true,name-canonical=true,push=true', matrix.image.name) || '' }}",
+            " ".join(job.split()),
+        )
+        for step in (
+            "Check publication",
+            "docker/login-action",
+            "Save digest",
+            "actions/upload-artifact",
+        ):
+            self.assertRegex(job, step + r".*\n        if: inputs.publish\n")
+        self.assertLess(job.index("Check publication"), job.index("docker/login-action"))
+        self.assertNotIn("run_attempt", job)
+        self.assertIn("overwrite: true", job)
         prefix = "name: image-${{ github.run_id }}-${{ matrix.image.id }}-"
-        self.assertIn(prefix + "${{ matrix.arch }}", workflow["publish"])
+        self.assertIn(prefix + "${{ matrix.arch }}", job)
         for arch in ("amd64", "arm64"):
             self.assertIn(prefix + arch, workflow["merge"])
 
+    def test_read_only_chain(self) -> None:
+        read = {"contents: read"}
+        seen = set()
+
+        def visit(path: Path, inherited: set[str]) -> None:
+            self.assertNotIn(path, seen)
+            seen.add(path)
+            text = path.read_text(encoding="utf-8")
+            default = rights(text, "") or inherited
+            self.assertEqual(default, read)
+            for job in jobs(path).values():
+                effective = rights(job, "    ") or default
+                self.assertEqual(effective, read)
+                for target in values(job, "uses"):
+                    self.assertTrue(target.startswith("./.github/workflows/"))
+                    self.assertNotIn("publish:", job)
+                    visit(ROOT / target, effective)
+
+        visit(BUILD, rights(TRIAL.read_text(encoding="utf-8"), ""))
+        self.assertEqual(seen, {BUILD, VALIDATE, MATRIX})
+        self.assertNotIn("permissions:", MATRIX.read_text(encoding="utf-8"))
+        self.assertIn(
+            "publish:\n        type: boolean\n        default: false",
+            MATRIX.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(
+            jobs(BUILD)["build"].strip(),
+            jobs(COMMON)["build"]
+            .replace("    if: needs.validate.outputs.publish == 'false'\n", "")
+            .strip(),
+        )
+
     def test_trial(self) -> None:
         trial = jobs(TRIAL)
-        for job in (trial["build"], trial["publish"]):
-            self.assertEqual(values(job, "uses"), ["./.github/workflows/common-image.yaml"])
+        for name, path in (("build", BUILD), ("publish", COMMON)):
+            job = trial[name]
+            self.assertEqual(values(job, "uses"), [f"./.github/workflows/{path.name}"])
             self.assertNotIn("latest:", job)
         self.assertNotIn("write", trial["build"])
         self.assertNotIn("write", trial["check-ref"])
@@ -223,6 +289,43 @@ class ImageStepsTest(unittest.TestCase):
                 else:
                     self.assertFalse(self.output.exists())
 
+    def test_matrix_gate(self) -> None:
+        for event, ref, protected, allowed in (
+            ("push", "main", "true", True),
+            ("workflow_dispatch", "main", "true", True),
+            ("pull_request", "main", "true", False),
+            ("push", "main", "false", False),
+            ("push", "Main", "true", False),
+        ):
+            self.assertEqual(
+                self.execute(
+                    blocks("platform", MATRIX)[0],
+                    GITHUB_EVENT_NAME=event,
+                    GITHUB_REF=f"refs/heads/{ref}",
+                    GITHUB_REF_PROTECTED=protected,
+                ),
+                allowed,
+            )
+
+    def test_caller_images(self) -> None:
+        images = [SOURCE, SOURCE | {"name": IMAGE + "-app"}]
+        self.assertTrue(
+            self.execute(
+                blocks("validate", VALIDATE)[0],
+                OWNER="example",
+                IMAGES=json.dumps(images),
+                TAGS="[]",
+                PUBLISH="false",
+            ),
+            self.log,
+        )
+        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        self.assertEqual(outputs["sha"], "f" * 40)
+        self.assertEqual(outputs["publish"], "false")
+        self.assertEqual(
+            [item["id"] for item in json.loads(outputs["images"])], ["server", "server-app"]
+        )
+
     def test_protected_branch_case(self) -> None:
         for branch, allowed in (("Main", False), ("main", True)):
             ref = f"refs/heads/{branch}"
@@ -230,7 +333,7 @@ class ImageStepsTest(unittest.TestCase):
                 self.output.unlink(missing_ok=True)
                 self.assertTrue(
                     self.execute(
-                        blocks("validate")[0],
+                        blocks("validate", VALIDATE)[0],
                         GITHUB_REF=ref,
                         OWNER="example",
                         IMAGES=json.dumps([SOURCE]),
@@ -255,7 +358,7 @@ class ImageStepsTest(unittest.TestCase):
     def test_validation(self) -> None:
         def valid(images: list[dict[str, str]], tags: list[str], latest: str = "false") -> bool:
             return self.execute(
-                blocks("validate")[0],
+                blocks("validate", VALIDATE)[0],
                 GITHUB_REF="refs/heads/main",
                 OWNER="example",
                 IMAGES=json.dumps(images),
@@ -289,7 +392,7 @@ gh() {
       *) return 1 ;;
     esac
 }
-""" + blocks("validate")[0]
+""" + blocks("validate", VALIDATE)[0]
         commit = "a" * 40
         annotated = "b" * 40
         for source, kind, expected in (

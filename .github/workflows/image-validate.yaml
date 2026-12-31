@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: Apache-2.0
+name: image-validate
+
+on:
+  workflow_call:
+    inputs:
+      images:
+        description: JSON array of GHCR images with name, context, file and optional args and provenance.
+        required: true
+        type: string
+      ref:
+        description: Exact release tag or full commit in the caller repository.
+        type: string
+        default: ''
+      tags:
+        description: JSON array of release versions.
+        type: string
+        default: '[]'
+      publish:
+        type: boolean
+        default: false
+      latest:
+        type: boolean
+        default: false
+    outputs:
+      sha:
+        value: ${{ jobs.validate.outputs.sha }}
+      images:
+        value: ${{ jobs.validate.outputs.images }}
+      tags:
+        value: ${{ jobs.validate.outputs.tags }}
+      publish:
+        value: ${{ jobs.validate.outputs.publish }}
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.inputs.outputs.sha }}
+      images: ${{ steps.inputs.outputs.images }}
+      tags: ${{ steps.inputs.outputs.tags }}
+      publish: ${{ steps.inputs.outputs.publish }}
+    steps:
+      - id: inputs
+        shell: bash
+        env:
+          SOURCE: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+          IMAGES: ${{ inputs.images }}
+          TAGS: ${{ inputs.tags }}
+          OWNER: ${{ github.repository_owner }}
+          LATEST: ${{ inputs.latest }}
+          PUBLISH: >-
+            ${{ inputs.publish &&
+              (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+              github.ref == 'refs/heads/main' && github.ref_protected }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            PUBLISH=false
+          fi
+          sha=$GITHUB_SHA
+          if [[ -n "$SOURCE" ]]; then
+            sha=${SOURCE,,}
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              [[ ${#SOURCE} -le 128 && "$SOURCE" =~ ^v?[0-9]+(\.[0-9]+){2}(-[a-zA-Z0-9.-]+)?$ ]]
+              git check-ref-format "refs/tags/$SOURCE"
+              object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$SOURCE" |
+                jq -ce --arg ref "refs/tags/$SOURCE" 'select(.ref == $ref) | .object')
+              while [[ $(jq -r .type <<< "$object") == tag ]]; do
+                sha=$(jq -er .sha <<< "$object")
+                [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+                object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" | jq -ce .object)
+              done
+              sha=$(jq -er 'select(.type == "commit") | .sha' <<< "$object")
+            fi
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" | jq -e --arg sha "$sha" '.sha == $sha'
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          images=$(jq -cen --argjson list "$IMAGES" '
+            def path: test("^(\\./)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*\\z");
+            $list | select(type == "array" and length > 0 and length <= 128)
+            | select(all(.[];
+                (.name | startswith("ghcr.io/" + (env.OWNER | ascii_downcase) + "/") and
+                  test("^ghcr\\.io/[a-z0-9-]+/[a-z0-9]+([._-][a-z0-9]+)*\\z") and length <= 255) and
+                (.context == "." or (.context | path)) and (.file | path) and
+                (.args == null or (.args | type == "string")) and
+                (.provenance == null or .provenance == "min" or .provenance == "max")))
+            | select(length == (unique_by(.name) | length))
+            | map(. + {id: (.name | split("/") | last)})')
+          tags=$(jq -ren --argjson list "$TAGS" '
+            $list | select(type == "array" and (env.PUBLISH != "true" or length > 0))
+            | select(all(.[]; length <= 128 and test("^v?[0-9]+(\\.[0-9]+){2}(-[a-zA-Z0-9.-]+)?\\z")))
+            | map(ltrimstr("v")) | select(length == (unique | length))
+            | select(env.LATEST != "true" or (length == 1 and (first | contains("-") | not)))
+            | join(" ")')
+          printf 'images=%s\ntags=%s\npublish=%s\n' "$images" "$tags" "$PUBLISH" >> "$GITHUB_OUTPUT"
