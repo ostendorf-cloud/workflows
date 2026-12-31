@@ -18,7 +18,9 @@ The repositories of ostendorf-cloud and the people and agents who change them.
 
 `.github/workflows/common-codeql.yaml` holds the CodeQL job, one for each language that the including repository names. It analyzes that repository and uploads the result to code scanning. CodeQL has no task.
 
-`.github/workflows/common-image.yaml` builds images on native amd64 and arm64 runners. A pull request only builds. A release can publish the platform digests to GHCR and sign the combined index with Cosign.
+`common-image-build.yaml` builds pull request images on native amd64 and arm64 runners with only `contents: read`. The pull request trial exercises both runners. `common-image.yaml` uses the same builds and can publish to GHCR with package write access. Only its merge job requests an identity token to sign the combined index with Cosign.
+
+After the caller publishes a stable GitHub release, `common-image-promote.yaml` verifies the signed version and moves `latest` with contents read and packages write. The caller serializes all writers.
 
 ## What it does not do
 

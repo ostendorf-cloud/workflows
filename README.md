@@ -7,7 +7,7 @@
   </picture>
 </h1>
 
-**Five workflows share CI checks, release creation, Scorecard, CodeQL and native image builds across ostendorf-cloud repositories.**
+**Reusable workflows share CI checks, release creation, Scorecard, CodeQL and native image builds across ostendorf-cloud repositories.**
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-00656e?style=flat-square&labelColor=24292f)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/ostendorf-cloud/workflows/check.yaml?label=CI&style=flat-square&labelColor=24292f)](https://github.com/ostendorf-cloud/workflows/actions/workflows/check.yaml)
@@ -122,7 +122,9 @@ The rule matches the file because Renovate gives every workflow of this reposito
 
 ## 📦 Image workflow
 
-Use this caller in `.github/workflows/release.yaml` on protected `main`. Replace each `<commit>` with the same full 40-character commit of a release that includes `ref` and `vX.Y.Z` with its version. The v0.1.0 workflow lacks this input. Set up the release app as described above. Give the repository write access to both GHCR packages.
+Use this caller in `.github/workflows/release.yaml` on protected `main`. Replace each `<commit>` with the same full 40-character commit of a release that includes all three image entry points and `vX.Y.Z` with its version. Version 0.2.0 lacks the separate build and promotion workflows. Set up the release app as described above. Give the repository write access to both GHCR packages.
+
+For pull requests, call `common-image-build.yaml` with `images` and an optional `ref`. Both native runners use only `contents: read`. GitHub checks nested permissions before evaluating job conditions. A call to `common-image.yaml` needs the publication grants even with `publish: false`.
 
 Restrict creation of `v*` tags to the release app with a tag ruleset. Block updates and deletions in a separate ruleset with no bypass. Check existing tags and releases before enabling retries. Replace `release-app[bot]` below with the release app’s exact bot login.
 
@@ -155,7 +157,7 @@ concurrency:
 jobs:
   build:
     if: github.event_name == 'pull_request'
-    uses: ostendorf-cloud/workflows/.github/workflows/common-image.yaml@<commit> # vX.Y.Z
+    uses: ostendorf-cloud/workflows/.github/workflows/common-image-build.yaml@<commit> # vX.Y.Z
     with:
       images: >-
         [{"name":"ghcr.io/ostendorf-cloud/example-api","context":".","file":"build/api/Containerfile"},
@@ -231,9 +233,51 @@ Use one fixed concurrency group for every workflow that writes the same tags. Ke
 - `latest` defaults to false. Calbridge requests it for a single stable version. After verifying the signature, the workflow moves it only if GitHub still lists that version as the latest release.
 - Wait for the calling job with `needs`. Its `digest` output holds the signed index digest only for a single published image. For Static Server, publish the base alone first. Pass `BASE=ghcr.io/ostendorf-cloud/static-server@${{ needs.base.outputs.digest }}` in the site images’ `args`.
 
+### Move latest after publishing a draft
+
+If the release starts as a draft, keep the same workflow concurrency group (`release`) across all writers. Use the same full workflows commit for publication and promotion. Have your `draft` job authorize the protected tag and source commit. The example uses its `tag` and `sha` outputs.
+
+Add these jobs alongside your `chart` and `public` jobs. Make `public` wait for both `image` and `chart` and finish only after the GitHub release is public. Run the workflow on a push or manual dispatch on protected `main`.
+
+```yaml
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  image:
+    needs: draft
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ostendorf-cloud/workflows/.github/workflows/common-image.yaml@<commit> # vX.Y.Z
+    with:
+      ref: ${{ needs.draft.outputs.sha }}
+      images: >-
+        [{"name":"ghcr.io/ostendorf-cloud/example-api","context":".","file":"build/api/Containerfile"}]
+      tags: '[${{ toJSON(needs.draft.outputs.tag) }}]'
+      publish: true
+      latest: false
+
+  promote:
+    needs: [draft, image, chart, public]
+    if: ${{ !contains(needs.draft.outputs.tag, '-') }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ostendorf-cloud/workflows/.github/workflows/common-image-promote.yaml@<commit> # vX.Y.Z
+    with:
+      image: ghcr.io/ostendorf-cloud/example-api
+      tag: ${{ needs.draft.outputs.tag }}
+      digest: ${{ needs.image.outputs.digest }}
+```
+
+Pass the exact stable GitHub tag, such as `v1.2.3`. Promotion checks registry version `1.2.3` against the single signed digest and verifies the signature from `common-image.yaml` at the same pin for your repository and `main`. It skips a matching alias or a release that GitHub has superseded. After moving `latest` by digest, it reads the alias back. A missing version, failed lookup or verification error stops promotion.
+
 ### Retry a build
 
-Choose **Re-run failed jobs** first. GitHub keeps the successful platform uploads under the same run ID. The merge job needs both digest files. It compares all requested versions for one image with the exact index Buildx would publish, including the attestation descriptors. A conflict or registry error stops the job. The job creates only missing versions, verifies an existing signature or adds a missing one, then checks `latest` if requested.
+Choose **Re-run failed jobs** on the original run while both platform artifacts remain available. GitHub keeps the successful platform uploads under the same run ID. The merge job needs both digest files. It compares all requested versions for one image with the exact index Buildx would publish, including the attestation descriptors. A conflict or registry error stops the job. The job creates only missing versions, verifies an existing signature or adds a missing one, then checks `latest` if requested.
 
 A fresh dispatch rebuilds both platforms. It can publish a missing older version without moving `latest`. After the artifacts expire, an existing version still requires an exact match. Even with identical source and arguments, new provenance timestamps can change the index digest and prevent recovery. Keep the existing version intact.
 
